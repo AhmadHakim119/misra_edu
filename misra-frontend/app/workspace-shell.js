@@ -16,7 +16,7 @@
   const softNavigation = 'NavigationPrecommitController' in window;
   const appRoot = new URL('./', document.currentScript.src);
   if(!document.getElementById('teacher-ui-styles')){
-    const polish=document.createElement('link');polish.id='teacher-ui-styles';polish.rel='stylesheet';polish.href=new URL('teacher-ui.css?v=1',appRoot);document.head.append(polish);
+    const polish=document.createElement('link');polish.id='teacher-ui-styles';polish.rel='stylesheet';polish.href=new URL('teacher-ui.css?v=2',appRoot);document.head.append(polish);
   }
 
   const recordParam = name => name === 'id' || name.endsWith('_id') || name === 'rubric_question';
@@ -310,8 +310,9 @@
   }
 
   const stableScripts = new Set(['../js/app.js', '../js/api.js', 'locale.js', 'workspace-shell.js']);
-  const stableStyles = new Set(['ledger.css', 'app.css', 'workspace-shell.css']);
+  const stableStyles = new Set(['ledger.css', 'app.css', 'workspace-shell.css', 'teacher-ui.css'].map(source => new URL(source, appRoot).href));
   const scriptKey = source => source.split('?')[0];
+  const isStableStyle = source => stableStyles.has(new URL(scriptKey(source), appRoot).href);
   const usedScripts = new Set(['workspace-shell.js']);
   document.addEventListener('DOMContentLoaded', async () => {
     await window.MisraWorkspace.mounting;
@@ -376,13 +377,14 @@
       const stylesheet = document.createElement('link');
       stylesheet.rel = 'stylesheet';
       stylesheet.href = url.href;
-      if (!font && !stableStyles.has(key)) stylesheet.dataset.workspaceStyle = '';
-      document.head.append(stylesheet);
+      if (!font && !isStableStyle(key)) stylesheet.dataset.workspaceStyle = '';
+      // Route styles load before the persistent teacher overrides on every path.
+      document.head.insertBefore(stylesheet, document.getElementById('teacher-ui-styles'));
     }
   }
 
   for (const link of document.head.querySelectorAll('link[rel="stylesheet"]')) {
-    if (!stableStyles.has(scriptKey(link.getAttribute('href'))) && new URL(link.href).origin === location.origin) link.dataset.workspaceStyle = '';
+    if (!isStableStyle(link.getAttribute('href')) && new URL(link.href).origin === location.origin) link.dataset.workspaceStyle = '';
   }
   for (const script of document.head.querySelectorAll('script[src]')) {
     if (!stableScripts.has(scriptKey(script.getAttribute('src')))) script.dataset.workspaceScript = '';
@@ -516,7 +518,7 @@
       for (const doc of [source, template].filter(Boolean)) {
         for (const element of doc.head.querySelectorAll('link[rel="stylesheet"][href]')) {
           const href = element.getAttribute('href');
-          if (href.startsWith('https://fonts.googleapis.com/css2?') || stableStyles.has(scriptKey(href))) continue;
+          if (href.startsWith('https://fonts.googleapis.com/css2?') || isStableStyle(href)) continue;
           pending.push(preloadAsset(href, 'style', signal, links));
         }
       }
