@@ -15,6 +15,10 @@
   const ledgerRoutes = new Set(['index', 'setup', 'upload', 'grading', 'feedback', 'results']);
   const softNavigation = 'NavigationPrecommitController' in window;
   const appRoot = new URL('./', document.currentScript.src);
+  if(!document.getElementById('teacher-ui-styles')){
+    const polish=document.createElement('link');polish.id='teacher-ui-styles';polish.rel='stylesheet';polish.href=new URL('teacher-ui.css?v=1',appRoot);document.head.append(polish);
+  }
+
   const recordParam = name => name === 'id' || name.endsWith('_id') || name === 'rubric_question';
   let recordContext = null;
   function routeURL(href, state) {
