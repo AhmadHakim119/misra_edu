@@ -50,3 +50,19 @@ class QuestionDraftCreationTests(unittest.TestCase):
         asyncio.run(create_question("e", self.payload(approve_initial_rubric=False), self.db, self.user))
         self.db.refresh(self.q)
         self.assertEqual(self.q.active_rubric_version_id, previous)
+
+    def test_unfinished_helper_question_stays_blocked_for_grading(self):
+        question = asyncio.run(create_question("e", self.payload(
+            approve_initial_rubric=False, scoring_contract="needs_exact_scoring"
+        ), self.db, self.user))
+        version = self.db.query(RubricVersion).filter_by(question_id=question.id).one()
+        self.assertEqual(version.status, "draft")
+        self.assertEqual(version.rubric_json["scoring_contract"], "needs_exact_scoring")
+        with self.assertRaises(ValueError):
+            get_effective_rubric(question, self.db)
+        with self.assertRaises(ValueError):
+            approve_rubric_version(version=version, db=self.db, approved_by=self.user.id)
+
+    def test_unfinished_helper_question_cannot_request_initial_approval(self):
+        with self.assertRaisesRegex(ValueError, "unapproved drafts"):
+            self.payload(approve_initial_rubric=True, scoring_contract="needs_exact_scoring")

@@ -42,6 +42,43 @@ class ExamSetupTests(unittest.TestCase):
         service._merge_question_wording(existing,{'question_text':'(b) Calculate the torque for angular acceleration 1.20 rad/s².'},'0:10',[])
         self.assertIn('(b) Calculate',existing['question_text'])
 
+    def test_lettered_parts_keep_one_parent_and_correct_total(self):
+        rows = [dict(question_number='3(a)', question_text='Draw at least four layers.',
+            max_score=1.5, answer_key='Browser, authentication, business, integration, data.',
+            marking_guide='0.5 layering; 0.5 components; 0.5 connections.', source_pages=['0:1']),
+            dict(question_number='b', question_text='Justify database and peak handling.',
+            max_score=1.5, answer_key='(i) Separate databases. (ii) Autoscaling and queued SMS.',
+            marking_guide='0.75 per justified point.', source_pages=['0:2'])]
+        warnings=[]
+        grouped=service._group_document_parts(rows,warnings)
+        self.assertEqual(len(grouped),1)
+        self.assertEqual(grouped[0]['question_number'],'3')
+        self.assertEqual(grouped[0]['max_score'],3)
+        self.assertIn('(A) Browser',grouped[0]['answer_key'])
+        self.assertIn('(B) (i) Separate',grouped[0]['answer_key'])
+        self.assertEqual(grouped[0]['source_pages'],['0:1','0:2'])
+        self.assertFalse(warnings)
+
+    def test_parent_total_is_not_added_to_subpart_total(self):
+        base=dict(question_number='3',question_text='Question 3: Architecture Design (3 points)\n(A) Draw layers.',
+            max_score=3, answer_key='Layered architecture.', marking_guide='(A) Marking (1.5 pts): layering.')
+        child=dict(question_number='b',question_text='Justify database and peak.',max_score=1.5,
+            answer_key='Database isolation and autoscaling.', marking_guide='(B) Marking (1.5 pts): justification.')
+        result=service._group_document_parts([base,child],[])
+        self.assertEqual(result[0]['max_score'],3)
+        self.assertEqual(len(result),1)
+
+    def test_ambiguous_parent_total_requires_review_instead_of_double_counting(self):
+        rows=[dict(question_number=n,question_text='Explain.',max_score=1.5,answer_key='Reason.',marking_guide='Credit.') for n in ('3','b')]
+        warnings=[]
+        result=service._group_document_parts(rows,warnings)
+        self.assertIsNone(result[0]['max_score'])
+        self.assertTrue(warnings)
+
+    def test_bare_part_does_not_inherit_parent_from_another_document(self):
+        row=dict(question_number='b',question_text='Explain.',max_score=1.5,answer_key='Reason.',marking_guide='Credit.')
+        self.assertEqual(service._group_document_parts([row],[])[0]['question_number'],'b')
+
     def setUp(self):
         self.engine = create_engine('sqlite://')
         Base.metadata.create_all(self.engine)
@@ -74,6 +111,30 @@ class ExamSetupTests(unittest.TestCase):
             generate.assert_called_once()
         job.status = 'completed'; self.db.commit()
         return job
+
+    def test_supplied_key_replaces_generic_exam_guide_and_groups_parts(self):
+        job=self.db.get(ProcessingJob,self.upload()['job']['id'])
+        payload=dict(job.payload)
+        payload['documents'].append(dict(payload['documents'][0],role='answer_key'))
+        exam=dict(question_number='3',question_text='Question 3: Architecture Design (3 points)\n(A) Draw layers.\n(B) Justify database and peak handling.',max_score=3,
+            marking_guide='Suggested marking guide: generic layering advice.',answer_key='')
+        key_a=dict(question_number='3(a)',question_text='Draw layers.',max_score=1.5,
+            marking_guide='0.5 layering; 0.5 components; 0.5 connections.',answer_key='Layers and external services.')
+        key_b=dict(question_number='b',question_text='Justify database and peak handling.',max_score=1.5,
+            marking_guide='0.75 per justified point.',answer_key='Separate database and autoscaling.')
+        payload['pages']={'0:0':dict(questions=[exam],warnings=[]),'1:0':dict(questions=[key_a,key_b],warnings=[])}
+        job.payload=payload
+        with patch.object(service,'generate') as generate:
+            service.extract_setup_documents(job,self.db,lambda *args:None)
+            generate.assert_not_called()
+        questions=job.payload['draft_questions']
+        self.assertEqual(len(questions),1)
+        self.assertEqual(questions[0]['max_score'],3)
+        self.assertNotIn('generic',questions[0]['marking_guide'])
+        self.assertIn('(A) 0.5',questions[0]['marking_guide'])
+        self.assertIn('(B) 0.75',questions[0]['marking_guide'])
+        self.assertIn('(B) Separate',questions[0]['answer_key'])
+        self.assertEqual(questions[0]['source_pages'],['0:0','1:0'])
 
     def request(self):
         return service.ConfirmImport(questions=[dict(question_number='1', question_text='Explain.', max_score=3, marking_guide='Valid reasoning.')])
@@ -364,3 +425,9 @@ class ExamSetupTests(unittest.TestCase):
         with self.assertRaises(HTTPException): exam_setup.confirm('e', job.id, request, self.db, self.user)
         self.assertEqual(self.db.query(Question).count(), 0)
         self.assertEqual(self.db.query(RubricVersion).count(), 0)
+
+    def test_duplicate_import_is_rejected_while_preparing(self):
+        self.upload()
+        with self.assertRaises(HTTPException) as error:self.upload()
+        self.assertEqual(error.exception.status_code,409)
+        self.assertEqual(self.db.query(ProcessingJob).count(),1)

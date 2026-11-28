@@ -8,7 +8,8 @@
   window.MisraUI.badge=window.MisraUI.badge || ((text)=>`<span class="status">${esc(text)}</span>`);
   window.showToast=window.showToast || ((message,type)=>{const target=$('ledger-notice');target.hidden=false;target.textContent=message;target.classList.toggle('form-error',type==='error');});
   let exam=null, epoch=0, checkSequence=0, sending=false, files=[], mode='single', ready=false, checking=false, ambiguous=false, accepted=null, recoveryId='',pollTimer=null;
-  const active=new Set(['queued','processing','retrying']);
+  let splitProposal=null;
+  const active=new Set(['queued','processing','retrying','pausing','cancelling']);
   const setupLink=()=>`setup.html?exam_id=${encodeURIComponent(exam?.id || '')}&tab=sources#import-existing-quiz`;
   function error(message) { $('upload-error').hidden=!message; $('upload-error').textContent=message || ''; }
   function sync() {
@@ -21,7 +22,7 @@
     $('upload-hint').textContent=accepted ? 'Upload accepted. Choose Upload another selection before adding more papers.' : files.length ? 'Selection locked. Remove or clear these files to choose different papers.' : 'Choose files or drop them here. PDF, PNG, JPEG and WebP.';
     $('clear-upload').hidden=!files.length; $('clear-upload').disabled=locked;
     $('ledger-upload-submit').disabled=!exam || !ready || checking || locked || !files.length;
-    $('ledger-upload-submit').textContent=sending ? 'Uploading…' : mode==='batch' ? 'Upload batch & start OCR' : 'Upload paper & start OCR';
+    $('ledger-upload-submit').textContent=sending ? 'Preparing upload…' : mode==='batch'&&splitProposal?.file===files[0]&&!$('ledger-split').value.trim() ? 'Confirm grouping & upload papers' : mode==='batch' ? 'Upload batch & start OCR' : 'Upload paper & start OCR';
     document.querySelectorAll('[data-ledger-upload-mode]').forEach(b=>{b.disabled=locked || files.length>0;b.setAttribute('aria-pressed',String(b.dataset.ledgerUploadMode===mode));});
     $('ledger-files').multiple=mode==='batch'; $('split-field').hidden=mode!=='batch'; $('ledger-split').disabled=locked;
     $('upload-another').hidden=!accepted && !ambiguous; $('upload-another').disabled=sending;
@@ -80,9 +81,9 @@
     routeScope.cancelTimer(pollTimer); const current=epoch,record=accepted;
     try {
       const job=await MisraAPI.job(record.id); if(current!==epoch || record!==accepted) return;
-      if(job?.id!==record.id || !['queued','processing','retrying','completed','failed'].includes(job.status)) throw new Error('Incomplete job status.');
+      if(job?.id!==record.id || !['queued','processing','retrying','completed','failed','paused','pausing','cancelled','cancelling'].includes(job.status)) throw new Error('Incomplete job status.');
       const pct=Number(job.progress_percent);
-      $('upload-accepted').innerHTML=`<h3>${job.status==='completed' ? 'Extraction job completed' : job.status==='failed' ? 'Extraction stopped' : 'Upload accepted · OCR '+esc(job.status)}</h3>${active.has(job.status) ? `<progress max="100" value="${Number.isFinite(pct) ? Math.min(100,Math.max(0,pct)) : 0}" aria-label="OCR progress"></progress>` : ''}<p>${esc(job.error_message || job.progress_message || 'Open the papers list to inspect extracted answers. A completed job does not certify extraction or marks.')}</p>${job.status==='completed' && (job.submission_id || record.submission_id) ? `<button class="primary" type="button" data-open-saved-paper="${esc(job.submission_id || record.submission_id)}">Open extracted paper</button>` : '<button type="button" data-show-papers>View papers &amp; extraction</button>'}${job.status==='failed' ? '<p>Use Retry safely in background activity. Do not upload the paper again.</p>' : ''}`;
+      $('upload-accepted').innerHTML=`<h3>${job.status==='completed' ? 'Student papers processed — ready for review' : job.status==='failed' ? 'Extraction stopped' : 'Upload accepted · OCR '+esc(job.status)}</h3>${active.has(job.status) ? `<progress max="100" value="${Number.isFinite(pct) ? Math.min(100,Math.max(0,pct)) : 0}" aria-label="OCR progress"></progress>` : ''}<p>${esc(job.error_message || job.progress_message || 'Open the papers list to inspect extracted answers. A completed job does not certify extraction or marks.')}</p>${job.status==='completed' && (job.submission_id || record.submission_id) ? `<button class="primary" type="button" data-open-saved-paper="${esc(job.submission_id || record.submission_id)}">Open extracted paper</button>` : `<button class="${job.status==='completed'?'primary':''}" type="button" data-show-papers>${job.status==='completed'?'Next: review student papers':'View papers &amp; progress'}</button>`}${job.status==='failed' ? '<p>Use Retry safely in background activity. Do not upload the paper again.</p>' : ''}`;
       window.dispatchEvent(new CustomEvent('misra:ledger-jobs-changed'));
       if(active.has(job.status)) pollTimer=routeScope.later(poll,4000);
     } catch(_) {if(current===epoch) {$('upload-accepted').innerHTML='<h3>Progress connection interrupted</h3><p>The upload was accepted. OCR may still be running; do not upload it again.</p><button type="button" data-poll-upload>Reconnect progress</button>';}}
@@ -95,12 +96,31 @@
   $('clear-upload').addEventListener('click',()=>{if(sending || accepted || ambiguous) return;files=[];$('ledger-files').value='';sync();});
   document.querySelectorAll('[data-ledger-upload-mode]').forEach(b=>b.addEventListener('click',()=>{if(!files.length && !sending && !accepted && !ambiguous) {mode=b.dataset.ledgerUploadMode;sync();}}));
   $('refresh-ledger-checks').addEventListener('click',checks);$('refresh-upload-checks').addEventListener('click',checks);
-  $('upload-another').addEventListener('click',async()=>{if(sending) return;if(ambiguous && !await MisraWorkspace.confirm('Confirm you checked the papers list and background activity, and this upload was not accepted. Start a new selection?')) return;routeScope.cancelTimer(pollTimer);accepted=null;recoveryId='';ambiguous=false;files=[];$('ledger-files').value='';$('upload-accepted').innerHTML='';error('');sync();window.dispatchEvent(new CustomEvent('misra:ledger-url-changed'));});
+  $('upload-another').addEventListener('click',async()=>{splitProposal=null;if(sending) return;if(ambiguous && !await MisraWorkspace.confirm('Confirm you checked the papers list and background activity, and this upload was not accepted. Start a new selection?')) return;routeScope.cancelTimer(pollTimer);accepted=null;recoveryId='';ambiguous=false;files=[];$('ledger-files').value='';$('upload-accepted').innerHTML='';error('');sync();window.dispatchEvent(new CustomEvent('misra:ledger-url-changed'));});
   $('ledger-upload-form').addEventListener('submit',async e=>{
     e.preventDefault();if(sending || ambiguous || accepted || !ready || !files.length || !exam || window.MisraAssessmentSources?.isBusy()) return;
     const split=$('ledger-split').value.trim();
     if(mode==='batch' && split && (!Number.isSafeInteger(Number(split)) || Number(split)<1 || files.length!==1 || !/\.pdf$/i.test(files[0].name))) {error('Pages per student must be a positive whole number for one combined PDF only.');return;}
+    if(mode==='batch'&&!split&&files.length===1&&/\.pdf$/i.test(files[0].name)){
+      const file=files[0];
+      if(!splitProposal||splitProposal.file!==file||splitProposal.exam!==exam.id){
+        sending=true;sync();error('');const current=epoch;
+        const previewBody=new FormData();previewBody.append('file',file);
+        $('upload-accepted').innerHTML='<h3>Finding student paper boundaries…</h3><p>No student papers have been created yet. We will ask you to confirm the grouping.</p>';
+        try{const proposal=await MisraAPI.previewBatchSplit(exam.id,previewBody);if(current!==epoch)return;
+          if(!Array.isArray(proposal.page_ranges)||!proposal.page_ranges.length)throw Error('No grouping was returned. Enter pages per student instead.');
+          splitProposal={file,exam:exam.id,proposal};
+          $('upload-accepted').innerHTML=`<h3>Review the suggested student papers</h3><p>${esc(proposal.message)}</p><p>${proposal.page_count} pages · ${proposal.page_ranges.length} suggested papers</p><label for="batch-ranges">Page ranges (editable)</label><input id="batch-ranges" value="${esc(proposal.page_ranges.map(([a,b])=>a+'-'+b).join(', '))}" aria-describedby="batch-range-help"><p id="batch-range-help">Example: 1-3, 4-6. Cover every page once. Check the original PDF before confirming.</p><details><summary>Why these boundaries?</summary><ul>${(proposal.reasons||[]).map(reason=>`<li>${esc(reason)}</li>`).join('')}</ul></details><p>Press Upload again to confirm these ranges and create the student papers, or enter pages per student above to replace this suggestion.</p>`;
+        }catch(failure){if(current===epoch){$('upload-accepted').innerHTML='';error(failure.message);$('split-field').hidden=false;$('ledger-split').focus();}}
+        finally{if(current===epoch){sending=false;sync();}}return;
+      }
+    }
     const body=new FormData();body.append('exam_id',exam.id);files.forEach(f=>body.append(mode==='batch' ? 'files' : 'file',f));if(mode==='batch' && split) body.append('pages_per_student',split);
+    else if(mode==='batch'&&splitProposal?.file===files[0]&&splitProposal.exam===exam.id){
+      const text=$('batch-ranges')?.value||'';
+      const ranges=text.split(',').map(part=>part.trim().match(/^(\d+)\s*-\s*(\d+)$/)).map(match=>match?[Number(match[1]),Number(match[2])]:null);
+      if(ranges.some(range=>!range)){error('Use page ranges such as 1-3, 4-6.');return;}body.append('page_ranges',JSON.stringify(ranges));
+    }
     sending=true;error('');sync();const current=epoch;
     try {
       const value=mode==='batch' ? await MisraAPI.uploadBatch(body) : await MisraAPI.uploadExam(body);
@@ -108,7 +128,7 @@
       const recordId=mode==='single' ? value?.submission?.id || value?.job?.submission_id : value?.batch_id || value?.job?.batch_id;
       const jobRecordId=mode==='single' ? value?.job?.submission_id : value?.job?.batch_id;
       if(typeof value?.job?.id!=='string' || !value.job.id || typeof recordId!=='string' || !recordId || jobRecordId && jobRecordId!==recordId) throw new Error('Upload response was incomplete.');
-      accepted={...value.job,[mode==='single' ? 'submission_id' : 'batch_id']:recordId};files=[];$('ledger-files').value='';$('upload-accepted').innerHTML='<h3>Upload accepted · OCR queued</h3><p>Processing is saved in the background. You can return to Papers without re-uploading.</p><button type="button" data-show-papers>View papers &amp; extraction</button>';window.dispatchEvent(new CustomEvent('misra:ledger-url-changed'));window.dispatchEvent(new CustomEvent('misra:ledger-jobs-changed'));poll();
+      accepted={...value.job,[mode==='single' ? 'submission_id' : 'batch_id']:recordId};files=[];$('ledger-files').value='';$('upload-accepted').innerHTML='<h3>Upload accepted · OCR queued</h3><p>Processing is saved in the background. You can return to Papers without re-uploading.</p><button type="button" data-show-papers>Continue to papers &amp; review</button>';window.dispatchEvent(new CustomEvent('misra:ledger-url-changed'));window.dispatchEvent(new CustomEvent('misra:ledger-jobs-changed'));poll();
     } catch(failure) {if(current===epoch) {ambiguous=!failure.status || failure.status>=500;error(ambiguous ? `${failure.message} Could not confirm acceptance. It may be queued; check Papers and background activity before uploading again.` : `${failure.message} Your selection is retained; no automatic retry was sent.`);}}
     finally {if(current===epoch) {sending=false;sync();}}
   });

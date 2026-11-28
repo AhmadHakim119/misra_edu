@@ -94,6 +94,7 @@ def list_workspace_jobs(
         or_(
             ProcessingJob.status.in_(active_statuses),
             ProcessingJob.completed_at >= recent_cutoff,
+            ProcessingJob.payload["activity_control"].as_string() == "pause",
         ),
     ).order_by(case((ProcessingJob.status.in_(active_statuses), 0), else_=1),
                ProcessingJob.created_at.desc()).limit(limit).all()
@@ -176,3 +177,23 @@ def stop_job(job_id: str, db: Session = Depends(get_db), user: User = Depends(re
                        action='grading_stop_requested', entity_type='processing_job', entity_id=job_id)
     db.commit()
     return job_to_dict(stopped)
+
+
+@router.post('/jobs/{job_id}/control/{action}', status_code=202)
+def control_activity(job_id: str, action: str, db: Session = Depends(get_db), user: User = Depends(require_instructor)):
+    from services.job_queue_service import control_processing_job
+    job=_owned_job(job_id,db,user)
+    if not job or (job.requested_by!=user.id and user.role!='admin'):
+        raise HTTPException(404,'Activity not found')
+    try:
+        job=control_processing_job(job,db,action)
+        record_audit_event(db,institution_id=user.institution_id,actor_id=user.id,
+            action='activity_'+action,entity_type='processing_job',entity_id=job_id)
+        db.commit()
+        return job_to_dict(job)
+    except ValueError as error:
+        db.rollback()
+        raise HTTPException(409,str(error)) from error
+    except Exception as error:
+        db.rollback()
+        raise HTTPException(503,'Could not confirm the activity action. Refresh Activity before trying again.') from error
