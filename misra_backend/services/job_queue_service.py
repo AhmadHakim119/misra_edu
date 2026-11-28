@@ -80,7 +80,8 @@ def job_to_dict(job: ProcessingJob) -> dict:
         "job_type": job.job_type,
         "operation": (job.payload or {}).get('operation') if (job.payload or {}).get('operation') in {'locate_answers','read_answer_area','regrade_corrected_answer'} else None,
         "page_index": (job.payload or {}).get('page_index') if (job.payload or {}).get('operation') == 'locate_answers' else None,
-        "status": activity_status(job),
+        "status": ('stopped' if job.status == 'failed' else 'stopping')
+        if stop_requested(job) else job.status,
         "incomplete_comparison_count": (job.payload or {}).get('incomplete_comparison_count', 0),
         "submission_id": job.submission_id,
         "batch_id": job.batch_id,
@@ -131,52 +132,15 @@ def lock_grading_paper(db, job_type, submission_id, institution_id):
     return None
 
 
-def activity_status(job):
-    control=(job.payload or {}).get('activity_control')
-    if control in {'pause','cancel'}:
-        return ('paused' if control=='pause' else 'cancelled') if job.status=='failed' else ('pausing' if control=='pause' else 'cancelling')
-    if (job.payload or {}).get('grading_stop_requested'):
-        return 'stopped' if job.status=='failed' else 'stopping'
-    return job.status
-
-
-def activity_control_key(job_id):
-    return f'misra:activity-control:{job_id}'
-
-
-def control_processing_job(job, db, action):
-    job=lock_job(db,job.id)
-    if not job:raise ValueError('Activity not found')
-    if action=='resume':
-        if activity_status(job)!='paused':raise ValueError('Wait until the activity is paused before resuming.')
-        redis_connection().delete(activity_control_key(job.id))
-        job.payload={k:v for k,v in (job.payload or {}).items() if k!='activity_control'}
-        db.flush()
-        return retry_processing_job(job,db)
-    if action not in {'pause','cancel'}:raise ValueError('Unsupported activity action')
-    status=activity_status(job)
-    if status=='cancelled' or status=='completed':raise ValueError('This activity has already finished.')
-    if action=='pause' and status in {'paused','pausing'}:return job
-    if job.status not in ACTIVE_JOB_STATUSES and status!='paused':raise ValueError('Only running or paused activities can be controlled.')
-    if job.status=='processing':
-        # Separate signal survives a provider task replacing its JSON progress payload.
-        redis_connection().set(activity_control_key(job.id),action)
-    job.payload={**(job.payload or {}),'activity_control':action}
-    if job.status=='processing':job.progress_message='Pausing at the next safe checkpoint' if action=='pause' else 'Cancelling at the next safe checkpoint'
-    else:finish_stopped_job(job,db)
-    return job
-
-
 def stop_requested(job):
-    return bool((job.payload or {}).get('grading_stop_requested') or (job.payload or {}).get('activity_control'))
+    return bool((job.payload or {}).get('grading_stop_requested'))
 
 
 def finish_stopped_job(job: ProcessingJob, db: Session) -> None:
     # Reuse the persisted terminal state on existing installations. The API
     # distinguishes a deliberate stop from a failure using the job payload.
     job.status = 'failed'
-    control=(job.payload or {}).get('activity_control')
-    job.progress_message = 'Activity paused' if control=='pause' else 'Activity cancelled' if control=='cancel' else 'Grading stopped'
+    job.progress_message = 'Grading stopped'
     job.error_message = None
     job.completed_at = datetime.now()
     if job.submission_id:
@@ -303,8 +267,6 @@ def retry_processing_job(job: ProcessingJob, db: Session) -> ProcessingJob:
     job = lock_job(db, job.id)
     if not job:
         raise ValueError('Processing job not found')
-    if (job.payload or {}).get('activity_control'):
-        raise ValueError('Use Resume for paused activities. Cancelled activities cannot be retried.')
     if job.status != "failed":
         raise ValueError("Only failed jobs can be retried")
     if job.job_type == 'grade_submission' and job.submission_id and _matching_active_job(

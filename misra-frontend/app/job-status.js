@@ -1,7 +1,7 @@
 /* Display saved job states consistently without changing retry or grading semantics. */
 (function () {
   'use strict';
-  const active = new Set(['queued', 'processing', 'retrying', 'stopping', 'pausing', 'cancelling']);
+  const active = new Set(['queued', 'processing', 'retrying', 'stopping']);
   const gradingStages = {preparing:'Preparing the approved marking guide and evidence…',
     assessing:'The AI is grading the answer…',verifying:'The AI is checking the proposed marks…',
     saving:'Saving the proposed marks…'};
@@ -11,7 +11,6 @@
     (job.error_message || '').startsWith('Local Qwen grades text only. Required images cannot be omitted.');
   const task = job => ({locate_answers:'Answer location',read_answer_area:'Answer area extraction',regrade_corrected_answer:'Corrected answer grading'})[job.operation] || ({grade_submission:'AI grading',ocr_submission:'Handwriting extraction',ocr_batch:'Handwriting extraction',exam_setup:'Exam setup',material_ingestion:'Course material',source_question_drafts:'Question drafting'})[job.job_type] || 'Background work';
   function title(job) {
-    if(['paused','cancelled','pausing','cancelling'].includes(job.status))return {paused:'Paused',cancelled:'Cancelled',pausing:'Pausing…',cancelling:'Cancelling…'}[job.status];
     if (job.status === 'stopping') return 'Stopping…';
     if (job.status === 'stopped') return 'Stopped';
     if (job.status === 'queued') return 'Queued';
@@ -22,9 +21,6 @@
     return 'Status unavailable';
   }
   function message(job) {
-    if(job.status==='paused')return 'Saved work is kept. Resume when ready; an unfinished step may run again.';
-    if(job.status==='cancelled')return 'Activity cancelled. Existing files and saved work are kept.';
-    if(job.status==='pausing'||job.status==='cancelling')return 'The current AI request may finish before processing stops at a safe checkpoint.';
     if (job.status === 'stopping') return 'Stop requested. Any saved grades are kept.';
     if (job.status === 'stopped') return 'Grading stopped. Completed answers stay saved.';
     if (job.status === 'retrying') return 'Processing is continuing automatically. Your paper is saved.';

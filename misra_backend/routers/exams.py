@@ -27,7 +27,7 @@ from services.upload_security_service import (
     upload_limits,
 )
 from models import Batch
-from typing import Optional, Annotated
+from typing import Optional
 from schemas.course_input import CourseCreateRequest
 from schemas.exam_input import ExamCreateRequest, ExamDuplicateRequest
 from schemas.public_results import SubmissionRecord
@@ -388,7 +388,6 @@ async def upload_batch(
     pages_per_student: Optional[int] = Form(default=None),
     db: Session = Depends(get_db),
     user: User = Depends(require_instructor),
-    page_ranges: Annotated[Optional[str], Form()] = None,
 ):
     exam = _owned_exam(exam_id, db, user)
     if not exam:
@@ -403,7 +402,7 @@ async def upload_batch(
     require_ready(db, exam_id)
     try:
         stored_uploads = await store_validated_batch(files, UPLOAD_DIR,
-            limits=upload_limits(split_batch=pages_per_student is not None or page_ranges is not None))
+            limits=upload_limits(split_batch=pages_per_student is not None))
     except UploadValidationError as error:
         detail = error.detail
         if pages_per_student is None and detail.startswith('PDF contains ') and error.status_code == 413:
@@ -424,21 +423,6 @@ async def upload_batch(
         db.flush()
 
         for stored in stored_uploads:
-            if page_ranges is not None:
-                import json
-                from services.batch_split_service import split_ranges, validate_ranges
-                if len(stored_uploads)!=1 or stored.extension!='.pdf' or pages_per_student is not None:raise HTTPException(422,'Custom page ranges require one PDF and no pages-per-student setting.')
-                try:
-                    ranges=validate_ranges(json.loads(page_ranges),stored.page_count)
-                    if any(last-first+1>single_limits.max_pdf_pages for first,last in ranges):raise HTTPException(413,f'Each student paper must contain at most {single_limits.max_pdf_pages} pages.')
-                    paths=split_ranges(stored,ranges)
-                except (ValueError,TypeError) as error:raise HTTPException(422,str(error)) from error
-                generated_paths.extend(paths)
-                for path,pair in zip(paths,ranges):
-                    submission=Submission(institution_id=exam.institution_id,exam_id=exam.id,batch_id=batch.id,original_file_path=path,page_count=pair[1]-pair[0]+1,status='uploaded')
-                    db.add(submission);all_submissions.append(submission)
-                disposable_sources.append(stored)
-                continue
             submissions, paths, source_is_retained = create_submissions_from_stored_upload(
                 exam_id=exam.id,
                 institution_id=exam.institution_id,
@@ -559,20 +543,3 @@ def promote_unmatched_segments(
     submission.unmatched_segments = still_unmatched if still_unmatched else None
     db.commit()
     return {"promoted": promoted_count, "still_unmatched": len(still_unmatched)}
-
-
-@router.post('/exams/{exam_id}/batch-split-preview')
-async def preview_batch_split(exam_id: str, file: UploadFile = File(...), db: Session = Depends(get_db), user: User = Depends(require_instructor)):
-    if not _owned_exam(exam_id,db,user):raise HTTPException(404,'Exam not found')
-    from services.batch_split_service import analyze_pdf
-    from starlette.concurrency import run_in_threadpool
-    stored=[]
-    try:
-        stored=await store_validated_batch([file],UPLOAD_DIR,limits=upload_limits(split_batch=True))
-        if stored[0].extension!='.pdf':raise HTTPException(422,'Automatic grouping requires one combined PDF.')
-        return await run_in_threadpool(analyze_pdf,stored[0].path)
-    except UploadValidationError as error:raise HTTPException(error.status_code,error.detail) from error
-    except ValueError as error:raise HTTPException(422,str(error)) from error
-    except HTTPException:raise
-    except Exception as error:raise HTTPException(502,'Could not determine student boundaries. Enter pages per student or upload separate student files; no papers were created.') from error
-    finally:remove_stored_uploads(stored)

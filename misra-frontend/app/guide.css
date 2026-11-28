@@ -272,14 +272,3 @@
   .guide-review-criteria th,.guide-review-criteria td { padding:7px 6px;font-size:.875rem; }
   .guide-review-criteria th:nth-child(2) { width:54px; }
 }
-
-/* Teacher-first setup entry. Existing authoring tools remain available. */
-.setup-paths{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1rem;margin:1.25rem 0}
-.setup-paths .setup-path{display:flex;flex-direction:column;align-items:flex-start;text-align:start;gap:.9rem;padding:1.6rem;border:2px solid var(--border,#cbd5e1);border-radius:14px;background:var(--surface,#fff);color:inherit;min-height:210px;white-space:normal;line-height:1.5}
-.setup-paths .setup-path:hover,.setup-paths .setup-path:focus-visible{border-color:var(--accent,#0d7778);box-shadow:0 0 0 3px #0d777820}
-.setup-path-label{font-size:1.35rem;font-weight:700}
-.setup-path strong{margin-top:auto;color:var(--accent,#0d7778)}
-#guide-start{padding:1rem 0 1.5rem}#guide-start-summary{margin:1rem 0}#guide-start-over{margin-bottom:1rem}
-@media(max-width:700px){.setup-paths{grid-template-columns:1fr}.setup-paths .setup-path{min-height:180px}}
-
-.setup-attention{border-inline-start:3px solid var(--danger,#b45309);padding:1rem;margin-block:1rem;background:var(--surface)}

@@ -191,14 +191,13 @@ def suggest_existing_question_rubric_version(
                 mark_hundredths(preview.max_score)
             except ValueError:
                 raise HTTPException(422, 'Enter question marks with at most two decimal places.') from None
-        replacement=bool(payload.repair_instructions and payload.repair_mode=='replace')
         answer_text = (None if payload.fill_pending_only else payload.answer_key) or reference['reference_text'] or ''
         alternatives = '\n'.join(reference.get('acceptable_answers') or [])[:4000]
         try:
-            pages = rubric_reference_text(question, reference, db) if reference.get('document_refs') and not replacement else ''
+            pages = rubric_reference_text(question, reference, db) if reference.get('document_refs') else ''
         except ValueError as error:
             raise HTTPException(422, str(error)) from None
-        scope_data = None if replacement else guide_row['sources']
+        scope_data = guide_row['sources']
         context = None
         if scope_data and scope_data['mode'] != 'disabled':
             model = QuestionMaterialScopeVersion if guide_row['source_exception'] and guide_row['source_exception']['mode'] != 'inherit' else AssessmentMaterialScopeVersion
@@ -216,8 +215,6 @@ def suggest_existing_question_rubric_version(
             course_level=payload.course_level,
             expected_method=payload.expected_method,
             instructor_notes=payload.instructor_notes,
-            repair_instructions=payload.repair_instructions,
-            repair_mode=payload.repair_mode,
             grading_approach=(saved_policy or {}).get('grading_approach', payload.grading_approach),
             policy=RubricPolicy.model_validate(saved_policy) if saved_policy else
                 (None if payload.fill_pending_only else payload.policy),
@@ -228,11 +225,8 @@ def suggest_existing_question_rubric_version(
             criterion_cues=[cue.model_dump() for cue in payload.criterion_cues],
             reference_pages=pages,
         )
-    except RubricDraftError as error:
-        detail=dict(message=str(error),**error.diagnostics) if error.diagnostics else str(error)
-        raise HTTPException(502,detail) from None
-    except (LocalInferenceError, LocalInferenceInputError) as error:
-        raise HTTPException(502,str(error)) from None
+    except (RubricDraftError, LocalInferenceError, LocalInferenceInputError) as error:
+        raise HTTPException(502, str(error)) from None
     except (GeminiAPIError, RuntimeError, OSError, ValueError):
         raise HTTPException(502, 'AI drafting is temporarily unavailable. Check the selected setup and retry.') from None
 

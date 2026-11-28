@@ -25,7 +25,7 @@ class QuestionCreateRequest(BaseModel):
     # Legacy clients explicitly create an approved manual rubric. New authoring
     # clients can save a draft without making it grading authority.
     approve_initial_rubric: bool = True
-    scoring_contract: Literal["exact", "needs_exact_scoring"] | None = None
+    scoring_contract: Literal["exact"] | None = None
     question_number: str
     question_text: str
     max_score: float = Field(gt=0)
@@ -36,12 +36,6 @@ class QuestionCreateRequest(BaseModel):
     reference_context: Optional[str] = None
     grading_approach: GradingApproach = "balanced"
     policy: Optional[RubricPolicy] = None
-
-    @model_validator(mode="after")
-    def unfinished_scoring_must_remain_draft(self):
-        if self.scoring_contract == "needs_exact_scoring" and self.approve_initial_rubric:
-            raise ValueError("Questions awaiting scoring criteria must be saved as unapproved drafts")
-        return self
 
 class RubricSuggestionRequest(BaseModel):
     question_number: str
@@ -57,7 +51,6 @@ class RubricSuggestionRequest(BaseModel):
 
 
 class CriterionCue(BaseModel):
-    points: float | None = Field(default=None, gt=0, le=9999.99, allow_inf_nan=False)
     id: str = Field(max_length=100)
     title: str = Field(max_length=160)
     description: str = Field(max_length=800)
@@ -74,8 +67,6 @@ class RubricPreviewAnswerKey(BaseModel):
 
 
 class ExistingQuestionRubricSuggestionRequest(BaseModel):
-    repair_instructions: str | None = Field(default=None,max_length=20000)
-    repair_mode: Literal["replace","revise"] = "revise"
     exact_scoring: bool = Field(default=False, strict=True)
     preview_only: bool = Field(default=False, strict=True)
     fill_pending_only: bool = Field(default=False, strict=True)

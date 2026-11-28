@@ -6,7 +6,7 @@
   const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const number = value => value == null ? '—' : Number.isFinite(Number(value)) ? Number(value).toLocaleString(undefined,{maximumFractionDigits:2}) : '—';
   const score = answer => answer?.teacher_override_score ?? answer?.score ?? null;
-  const active = new Set(['queued','processing','retrying','stopping','pausing','cancelling']);
+  const active = new Set(['queued','processing','retrying','stopping']);
   const params = MisraWorkspace.currentURL().searchParams;
   let exams = [], papers = [], jobs = [], examId = '', paperId = '', questionId = '', pageIndex = 0;
   let results = null, extraction = null, epoch = 0, paperEpoch = 0, locationEpoch = 0, timer = null,currentView='papers';
@@ -78,7 +78,7 @@
     const markup=`<table class="paper-table"><thead><tr><th scope="col">Student</th><th scope="col">Status</th><th scope="col">Recorded grade</th><th scope="col">Next action</th></tr></thead><tbody>${visible.map(p=> {
       const state=paperState(p), summary=p.grading_summary;
       const label=state.kind==='processing' ? 'View progress' : summary?.review_count ? 'Review grade' : summary?.complete ? 'View results' : summary?.graded_count ? 'Continue grading' : 'Check extraction';
-      return `<tr class="${p.id===paperId ? 'selected' : ''}"><td><strong>${esc(p.extracted_student_name || 'Name missing')}</strong><small class="muted"><br>${esc(p.extracted_student_number || 'Student number missing')}</small></td><td><span class="status ${state.kind}" data-i18n>${esc(state.label)}</span><small class="muted"><br>${number(p.page_count)} pages${summary && !summary.complete && summary.graded_count ? ` · ${summary.graded_count}/${summary.expected_count} graded` : ''}</small></td><td class="score">${summary?.recorded_score != null ? `${number(summary.recorded_score)} / ${number(summary.max_score)}` : '—'}</td><td><button type="button" data-paper="${esc(p.id)}" class="${p.id===paperId ? 'primary' : ''}">${label}</button> <button type="button" data-remove-paper="${esc(p.id)}" aria-label="Remove this student paper">Remove paper</button></td></tr>`;
+      return `<tr class="${p.id===paperId ? 'selected' : ''}"><td><strong>${esc(p.extracted_student_name || 'Name missing')}</strong><small class="muted"><br>${esc(p.extracted_student_number || 'Student number missing')}</small></td><td><span class="status ${state.kind}" data-i18n>${esc(state.label)}</span><small class="muted"><br>${number(p.page_count)} pages${summary && !summary.complete && summary.graded_count ? ` · ${summary.graded_count}/${summary.expected_count} graded` : ''}</small></td><td class="score">${summary?.recorded_score != null ? `${number(summary.recorded_score)} / ${number(summary.max_score)}` : '—'}</td><td><button type="button" data-paper="${esc(p.id)}" class="${p.id===paperId ? 'primary' : ''}">${label}</button></td></tr>`;
     }).join('')}</tbody></table>`;
     writePaperMarkup(markup);
   }
@@ -119,7 +119,7 @@
       const selected=papers.find(p=>p.id===wanted);
       if (selected) await choosePaper(selected.id,{initial,unguarded:true}); else syncURL();
     } catch (error) { if (current===epoch) { showError(error.message); $('paper-list').innerHTML='<div class="empty"><button type="button" data-reload-assessment>Reload assessment</button></div>'; } }
-    if (current===epoch) { await loadJobs();if(current!==epoch) return;window.MisraLedgerWorkflows?.restoreJobs(jobs,initial ? params.get('job_id') : null);if(initial && ['setup','upload'].includes(params.get('view'))) window.MisraLedgerWorkflows?.show(params.get('view'));if(initial && ['export','activity'].includes(params.get('view'))) {setView(params.get('view'));if(currentView==='export') window.MisraLedgerExport?.show();}if(initial && params.get('view')==='insights'){setView('insights');window.MisraTeaching?.insights();} if(initial && window.MisraWorkspacePage==='setup' && params.get('tab')!=='sources')window.MisraAssessmentGuide?.show('start');syncURL();schedule(); }
+    if (current===epoch) { await loadJobs();if(current!==epoch) return;window.MisraLedgerWorkflows?.restoreJobs(jobs,initial ? params.get('job_id') : null);if(initial && ['setup','upload'].includes(params.get('view'))) window.MisraLedgerWorkflows?.show(params.get('view'));if(initial && ['export','activity'].includes(params.get('view'))) {setView(params.get('view'));if(currentView==='export') window.MisraLedgerExport?.show();}if(initial && params.get('view')==='insights'){setView('insights');window.MisraTeaching?.insights();} if(initial && window.MisraWorkspacePage==='setup' && params.get('tab')!=='sources')window.MisraAssessmentGuide?.show('questions');syncURL();schedule(); }
   }
   function resetEvidence() {
     ++inputRequest; inputQuestion=''; savedInput=null; inputPolicy=null;
@@ -522,11 +522,7 @@
     finally { busy=false;button.disabled=false;renderGradingRun();schedule(); }
   }
   $('assessment-list').addEventListener('click',e=>{const b=e.target.closest('[data-exam]'); if(b) chooseExam(b.dataset.exam);});
-  $('paper-list').addEventListener('click',async e=>{
-    const remove=e.target.closest('[data-remove-paper]');
-    if(remove){if(busy||!await canLeave())return;if(!await MisraWorkspace.confirm('Remove this student paper and its saved extraction, grades and history? This cannot be undone.',{title:'Remove student paper?',action:'Remove paper'}))return;
-      remove.disabled=true;try{await MisraAPI.deleteSubmission(remove.dataset.removePaper);await chooseExam(examId);}catch(error){showError(error.message);remove.disabled=false;}return;}
-const b=e.target.closest('[data-paper]'); if(b) choosePaper(b.dataset.paper); else if(e.target.closest('[data-reload-assessment]')) chooseExam(examId);});
+  $('paper-list').addEventListener('click',e=>{const b=e.target.closest('[data-paper]'); if(b) choosePaper(b.dataset.paper); else if(e.target.closest('[data-reload-assessment]')) chooseExam(examId);});
   routeScope.listen(document,'click',e=>{
     if(e.target.closest('[data-reload-paper]')) choosePaper(paperId);
     if(e.target.closest('[data-reload-page]')) showPage(pageIndex);

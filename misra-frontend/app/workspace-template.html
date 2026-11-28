@@ -21,7 +21,6 @@
   <script src="../js/course-materials.js?v=1" defer></script>
   <script src="editors.js?v=3" defer></script>
   <script src="guide.js?v=3" defer></script>
-  <script src="wording-diff.js" defer></script>
   <script src="teaching.js?v=1" defer></script>
   <script src="chapter-picker.js?v=1" defer></script>
   <script src="export.js?v=1" defer></script>
@@ -46,20 +45,7 @@
       <section class="assessment-next" aria-label="Next assessment action"><p id="next-action-copy" role="status">Choose an assessment to continue.</p><button id="next-action" class="primary" type="button" disabled>Continue</button></section>
       <nav class="task-tabs" aria-label="Assessment tasks"><button type="button" id="sources-link" disabled>Rubric &amp; sources</button><button type="button" id="papers-tab" aria-current="page">Papers</button><button type="button" id="review-tab" aria-pressed="false">Review</button><button type="button" id="export-link" disabled>Export</button></nav>
       <section id="ledger-setup" class="workflow-panel" aria-labelledby="ledger-setup-title" hidden>
-        <header class="workflow-heading"><div><h2 id="ledger-setup-title">Prepare your quiz or exam</h2><p>Start with your exam or create questions. Review the marking guide once, then upload student papers.</p></div><button id="refresh-ledger-checks" type="button">Refresh checks</button></header>
-        <section id="guide-automation" class="guide-automation" aria-label="Recommended next action" hidden></section>
-        <section id="guide-start" aria-labelledby="guide-start-title">
-          <h3 id="guide-start-title">How would you like to start?</h3>
-          <p>Choose a starting point. You can use all the other tools later.</p>
-          <div class="setup-paths">
-            <button type="button" class="setup-path" data-setup-path="import"><span class="setup-choice-icon" aria-hidden="true">↥</span><span class="teacher-eyebrow">USE YOUR EXISTING MATERIAL</span><span class="setup-path-label">I have an exam ready</span><span>Upload your exam and an optional answer key. We extract the questions and prepare drafts for your review.</span><strong>Upload an existing exam →</strong></button>
-            <button type="button" class="setup-path" data-setup-path="scratch"><span class="setup-choice-icon" aria-hidden="true">＋</span><span class="teacher-eyebrow">START WITH A QUESTION</span><span class="setup-path-label">Create from scratch</span><span>Add your own questions and marking rules, or use the AI tools to help prepare drafts.</span><strong>Create my questions →</strong></button>
-          </div>
-          <div id="guide-start-summary" role="status"></div>
-          <div class="guide-source-actions"><button type="button" data-guide-step="questions">Continue with saved questions</button><button type="button" data-setup-path="sources">Draft questions from course material</button></div>
-          <p class="muted">AI suggestions remain drafts until you review and approve them. Your existing questions are kept.</p>
-        </section>
-        <button type="button" id="guide-start-over" data-guide-step="start">Choose a starting point</button>
+        <header class="workflow-heading"><div><h2 id="ledger-setup-title">Assessment rubric</h2><p>Choose sources, set the marks for each criterion, then approve the guide.</p></div><button id="refresh-ledger-checks" type="button">Refresh checks</button></header>
         <nav class="guide-steps" aria-label="Prepare assessment guide"><button type="button" id="guide-sources-tab" aria-pressed="true">Sources</button><button type="button" id="author-rubrics" aria-pressed="false">Marking guide</button><button type="button" id="guide-review-tab" aria-pressed="false">Review &amp; approve</button></nav>
         <p id="guide-status" role="status">Choose checked sources, then prepare the marking guide.</p>
         <section id="guide-sources-stage" aria-label="Assessment sources">
@@ -73,7 +59,7 @@
           <div><h3>Rubric Builder</h3><p id="guide-total"></p><p id="author-state" role="status" data-i18n></p></div>
           <div class="guide-source-actions">
             <button type="button" id="author-back" data-guide-step="questions">All questions</button>
-            <details class="editor-more-tools"><summary>More editing tools</summary><button type="button" id="author-reload">Reload saved questions</button></details>
+            <button type="button" id="author-reload">Reload questions</button>
             <button type="button" id="author-new-question">Add question</button>
             <span id="builder-save-slot"></span>
             <button type="button" data-guide-step="review">Review whole guide</button>

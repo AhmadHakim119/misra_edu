@@ -363,8 +363,7 @@ class AssessmentGuideTests(unittest.TestCase):
         self.assertIn('Use an equivalent equation.', model.call_args.kwargs['contents'])
         for call in model.call_args_list:
             self.assertIn(custom_rule, call.kwargs['contents'])
-        self.assertIn('The proposed criteria total 0.5', model.call_args.kwargs['contents'])
-        self.assertIn(invalid, model.call_args.kwargs['contents'])
+        self.assertIn('The draft assigned 0.5 of', model.call_args.kwargs['contents'])
         self.assertEqual(preview['rubric']['criteria'][0]['scoring_type'], 'binary')
         self.assertEqual(preview['rubric']['policy']['units_policy'], proposal['policy']['units_policy'])
         self.assertEqual(preview['rubric']['scoring_contract'], 'exact')
@@ -374,10 +373,7 @@ class AssessmentGuideTests(unittest.TestCase):
             with self.assertRaises(HTTPException) as invalid_draft:
                 draft_missing_question_rubric('q', self.db, self.user)
         self.assertEqual(invalid_draft.exception.status_code, 502)
-        self.assertEqual(invalid_draft.exception.detail['code'], 'criterion_total_mismatch')
-        self.assertEqual(invalid_draft.exception.detail['criterion_total'], .5)
-        self.assertEqual(invalid_draft.exception.detail['difference'], -1.5)
-        self.assertEqual(invalid_draft.exception.detail['criteria'][0]['points'], .5)
+        self.assertIn('The draft assigned 0.5 of', invalid_draft.exception.detail)
         self.assertEqual(review_assessment_guide('e', self.db, self.user)['review_token'], guide['review_token'])
         from services.inference_service import LocalInferenceError
         with patch('services.rubric_service.generate', side_effect=LocalInferenceError('Cannot reach Ollama.')):

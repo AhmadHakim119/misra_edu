@@ -37,7 +37,7 @@ MisraWorkspace.mounting = (async function () {
     nav.className = 'exam-navigation';
     nav.id = 'native-exam-navigation';
     nav.setAttribute('aria-label', 'Exam workflow');
-    document.querySelector('.ledger-layout').prepend(nav);
+    document.querySelector(route === 'grading' ? '.ledger-layout' : 'main').prepend(nav);
     MisraWorkspace.addStyles(template);
     for (const script of template.head.querySelectorAll('script[src]')) {
       await MisraWorkspace.loadScript(script.getAttribute('src').split('?')[0], page);

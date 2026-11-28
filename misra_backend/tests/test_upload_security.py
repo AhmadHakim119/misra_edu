@@ -364,22 +364,5 @@ class UploadRouteTests(unittest.TestCase):
             queue.assert_not_called()
 
 
-    def test_confirmed_variable_ranges_create_separate_student_papers(self):
-        with patch('routers.exams.UPLOAD_DIR',self.temp.name),patch('routers.exams.create_processing_job',return_value=(MagicMock(id='range-job'),True)),patch('routers.exams.job_to_dict',return_value={'id':'range-job','status':'queued'}):
-            result=asyncio.run(upload_batch(exam_id='exam-1',files=[_upload('combined.pdf',_pdf_bytes(5),'application/pdf')],pages_per_student=None,page_ranges='[[1,2],[3,5]]',db=self.db,user=self.teacher))
-        self.assertEqual(result['total_submissions'],2)
-        self.assertEqual(sorted(p.page_count for p in self.db.query(Submission).all()),[2,3])
-        self.assertEqual(len(list(Path(self.temp.name).iterdir())),2)
-
-    def test_invalid_ranges_leave_no_files_or_submissions(self):
-        with patch('routers.exams.UPLOAD_DIR',self.temp.name),patch('routers.exams.create_processing_job') as queue:
-            with self.assertRaises(HTTPException) as error:
-                asyncio.run(upload_batch(exam_id='exam-1',files=[_upload('combined.pdf',_pdf_bytes(5),'application/pdf')],pages_per_student=None,page_ranges='[[1,2],[4,5]]',db=self.db,user=self.teacher))
-            self.assertEqual(error.exception.status_code,422)
-            self.assertEqual(self.db.query(Submission).count(),0)
-            self.assertEqual(list(Path(self.temp.name).iterdir()),[])
-            queue.assert_not_called()
-
-
 if __name__ == "__main__":
     unittest.main()

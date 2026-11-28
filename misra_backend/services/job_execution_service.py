@@ -16,7 +16,7 @@ from services.grading_errors import GradingResponseValidationError
 from services.grading_control import GradingStopped, STAGE_PROGRESS, check_grading_active, grading_checkpoint, grading_stage
 from services.inference_service import LocalInferenceError, LocalInferenceInputError
 from services.free_model_gateway import RoutedInferenceError
-from services.job_queue_service import finish_stopped_job, lock_grading_paper, lock_job, stop_requested, redis_connection, activity_control_key
+from services.job_queue_service import finish_stopped_job, lock_grading_paper, lock_job, stop_requested
 
 PROFILE_SUPPORT_VERSION = 4
 logger = logging.getLogger(__name__)
@@ -147,13 +147,7 @@ def execute_processing_job(processing_job_id: str) -> None:
         return current and current.status == 'processing' and current.rq_job_id == dispatch_id
 
     def checkpoint(*, lock=False):
-        if rq_job:
-            signal=redis_connection().get(activity_control_key(processing_job_id))
-            if signal in (b'pause',b'cancel','pause','cancel'):raise GradingStopped()
-        if not rq_job and job.job_type!='grade_submission':
-            if not current_attempt(job) or stop_requested(job):raise GradingStopped()
-            return
-        if lock and job.job_type=='grade_submission':
+        if lock:
             current = lock_job(db, processing_job_id)
             if not current_attempt(current) or stop_requested(current):
                 raise GradingStopped()
@@ -192,8 +186,8 @@ def execute_processing_job(processing_job_id: str) -> None:
         db.commit()
 
         profile_token = activate((job.payload or {}).get('_inference_profile'))
-        checkpoint_token = grading_checkpoint.set(checkpoint)
         if job.job_type == 'grade_submission':
+            checkpoint_token = grading_checkpoint.set(checkpoint)
             stage_token = grading_stage.set(report_stage)
         progress = _progress_callback(job, db)
         if job.job_type == "material_ingestion":
@@ -252,10 +246,6 @@ def execute_processing_job(processing_job_id: str) -> None:
         if claimed and not current_attempt(job):
             return
         if job and claimed:
-            if rq_job:
-                signal=redis_connection().get(activity_control_key(processing_job_id))
-                if signal in (b'pause',b'cancel','pause','cancel'):
-                    job.payload={**(job.payload or {}),'activity_control':signal.decode() if isinstance(signal,bytes) else signal}
             if stop_requested(job):
                 finish_stopped_job(job, db)
                 db.commit()

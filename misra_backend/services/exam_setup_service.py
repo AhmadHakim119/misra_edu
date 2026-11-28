@@ -47,66 +47,6 @@ def _merge_question_wording(existing, incoming, page_key, warnings):
         existing['question_text'] = old + '\n' + text
 
 
-def _group_document_parts(entries, warnings):
-    """Keep printed lettered parts in one grading scope, before cross-document merging.
-
-    A parent and its parts must never become separately graded copies of the same
-    answer. Uncertain totals stay empty for review instead of being guessed.
-    """
-    grouped = {}
-    current_parent = None
-    for raw in entries:
-        q = dict(raw)
-        number = q['question_number'].strip().lower()
-        explicit = re.fullmatch(r'(?:question\s*)?(\d+)[.\s]*(?:\(([a-z])\)|([a-z]))[.)]?', number)
-        bare = re.fullmatch(r'\(?([a-z])\)?[.)]?', number)
-        part = None
-        if explicit:
-            number, part = explicit.group(1), explicit.group(2) or explicit.group(3)
-            current_parent = number
-        elif bare and current_parent:
-            number, part = current_parent, bare.group(1)
-        elif re.fullmatch(r'\d+', number):
-            current_parent = number
-        else:
-            current_parent = None
-        q['question_number'] = number
-        if number not in grouped:
-            grouped[number] = []
-        grouped[number].append((part, q))
-    result = []
-    for number, rows in grouped.items():
-        if not any(part for part, _ in rows):
-            result.extend(row for _, row in rows)
-            continue
-        combined = dict(rows[0][1])
-        combined['source_pages'] = list(dict.fromkeys(page for _, row in rows for page in row.get('source_pages', [])))
-        for field in ('question_text', 'answer_key', 'marking_guide'):
-            chunks = []
-            for part, row in rows:
-                text = row[field].strip()
-                if not text or any(_wording_key(text) in _wording_key(old) for old in chunks):
-                    continue
-                chunks.append(f'({part.upper()}) {text}' if part else text)
-            combined[field] = '\n\n'.join(chunks)
-        # Only an explicit whole-question total or a complete set of individually
-        # marked parts can establish the total. Repeated page continuations do not.
-        headings = re.findall(r'Question\s+' + re.escape(number) +
-            r'\s*:[^\n]{0,160}?\(\s*(\d+(?:\.\d+)?)\s*(?:points?|marks?|pts?)\s*\)',
-            combined['question_text'], re.I)
-        totals = {float(value) for value in headings}
-        parts = [part for part, _ in rows]
-        if len(totals) == 1:
-            combined['max_score'] = totals.pop()
-        elif not totals and all(parts) and len(set(parts)) == len(parts) and all(row['max_score'] is not None for _, row in rows):
-            combined['max_score'] = round(sum(row['max_score'] for _, row in rows), 2)
-        else:
-            combined['max_score'] = None
-            warnings.append(f'Question {number}: parts were grouped to avoid duplicate grading. Check the whole-question total against the original.')
-        result.append(combined)
-    return result
-
-
 class ExtractedQuestion(BaseModel):
     question_number: str = Field(min_length=1, max_length=20)
     question_text: str = Field(min_length=1, max_length=20000)
@@ -130,12 +70,10 @@ class ReviewedQuestion(ExtractedQuestion):
     max_score: float = Field(gt=0, le=9999.99, allow_inf_nan=False)
     marking_guide: str = Field(default='', max_length=20000)
     multiple_choice: bool = False
-    allow_missing_basis: bool = Field(default=False, strict=True)
     source_draft_id: str | None = Field(default=None, min_length=1, max_length=36)
 
     @model_validator(mode='after')
     def require_marking_basis(self):
-        if self.allow_missing_basis:return self
         if self.multiple_choice and not self.answer_key.strip():
             raise ValueError('Multiple-choice questions need a reference answer.')
         if not self.marking_guide.strip() and not self.answer_key.strip():
@@ -150,8 +88,6 @@ class ConfirmImport(BaseModel):
 
     @model_validator(mode='after')
     def require_legacy_marking_guide(self):
-        if any(q.allow_missing_basis for q in self.questions) and not self.exact_scoring:
-            raise ValueError("Saving without marking guidance requires an unfinished exact-scoring draft.")
         if not self.exact_scoring and any(
             not question.multiple_choice and not question.marking_guide.strip() for question in self.questions
         ):
@@ -245,14 +181,9 @@ numbers to fill a gap or invent an extra question from a continuation/solution.
 If the printed identifier is unreadable, report a warning instead of guessing it.
 Preserve shared passages, table data and
 subpart instructions needed to answer the question. Do not double-count parent and
-subpart marks: ALWAYS use one parent question containing ALL its subparts,
-even when A and B each have printed marks. For example, Question 3 with A=1.5
-and B=1.5 is ONE question numbered "3", max_score=3, not "3" and "b".
-Preserve the shared scenario and label every subpart in question_text. In
-answer_key and marking_guide, label (A) and (B) and keep each part's supplied
-answer and allocation under its own label. Never attach both parts to A while
-also returning B separately. Do not treat (i)/(ii) inside B as new questions.
-Keep continuation pages with the same parent question number. Use null max_score if uncertain; never guess marks. For a blank
+subpart marks: use the parent question with its subparts in question_text unless
+each subpart explicitly has its own marks. Keep continuation pages with the same
+question number. Use null max_score if uncertain; never guess marks. For a blank
 exam propose a short marking_guide, clearly a suggestion. For an answer key,
 transcribe the supplied solution into answer_key without inventing missing answers.
 Do not transcribe student names, IDs, awarded grades, or instructor annotations.
@@ -270,18 +201,9 @@ marking_guide, answer_key}] and warnings [strings]. Empty pages return no questi
     merged = {}
     conflicting_marks = set()
     warnings = []
-    # Gather pages per document first so a bare B on a continuation page can
-    # inherit its parent, but never inherit an identifier from another document.
-    document_entries = {}
     for page_key, page in pages.items():
         warnings.extend(page['warnings'])
         for raw in page['questions']:
-            document_entries.setdefault(page_key.split(':')[0], []).append(dict(raw, source_pages=[page_key]))
-    field_roles = {}
-    for doc_index, entries in document_entries.items():
-        role = payload['documents'][int(doc_index)]['role']
-        for raw in _group_document_parts(entries, warnings):
-            page_key = raw['source_pages'][0]
             q = dict(raw)
             q['question_text'] = _remove_exact_repetition(q['question_text'])
             number = q['question_number'].strip().lower()
@@ -289,15 +211,7 @@ marking_guide, answer_key}] and warnings [strings]. Empty pages return no questi
                 existing = merged[number]
                 _merge_question_wording(existing, q, page_key, warnings)
                 for field in ('marking_guide', 'answer_key'):
-                    if not q[field]:
-                        continue
-                    old_role = field_roles.get((number, field))
-                    if role == 'answer_key' and old_role != 'answer_key':
-                        existing[field] = q[field]
-                        field_roles[number, field] = role
-                    elif old_role == 'answer_key' and role != 'answer_key':
-                        continue
-                    elif q[field] not in existing[field]:
+                    if q[field] and q[field] not in existing[field]:
                         existing[field] += '\n' + q[field]
                 if number in conflicting_marks:
                     pass
@@ -307,13 +221,11 @@ marking_guide, answer_key}] and warnings [strings]. Empty pages return no questi
                     existing['max_score'] = None
                     conflicting_marks.add(number)
                     warnings.append(f'Question {number}: conflicting marks. Enter the correct total.')
-                existing['source_pages'] = list(dict.fromkeys(existing['source_pages'] + q['source_pages']))
+                existing['source_pages'].append(page_key)
             else:
                 q['question_number'] = number
-                q['source_pages'] = raw['source_pages']
+                q['source_pages'] = [page_key]
                 merged[number] = q
-                for field in ('marking_guide', 'answer_key'):
-                    if q[field]: field_roles[number, field] = role
     if not merged:
         raise ValueError('No questions found. Try a clearer blank exam or add questions manually.')
     # Revalidate after merging to bound model-generated output and catch oversized continuations.
@@ -353,7 +265,7 @@ def confirm_import(job, request, db, user):
     for index, reviewed in enumerate(request.questions):
         if not reviewed.question_text.strip():
             raise HTTPException(422, 'Question text cannot be blank.')
-        answer_key_only = reviewed.multiple_choice and bool(reviewed.answer_key.strip()) and not reviewed.marking_guide.strip()
+        answer_key_only = reviewed.multiple_choice and not reviewed.marking_guide.strip()
         if answer_key_only:
             # Explicit instructor selection, never inferred from OCR or missing text.
             # The rule remains a draft until the assessment guide is approved.
@@ -362,7 +274,7 @@ def confirm_import(job, request, db, user):
                 points=reviewed.max_score, scoring_type='binary', partial_credit_allowed=False)]
         else:
             criteria = [dict(title='Expected answer and reasoning',
-                             description=reviewed.marking_guide or ('Draft scoring criteria from the saved model answer.' if reviewed.answer_key.strip() else 'Incomplete: no reference answer or marking guidance provided. Prepare and review explicit scoring criteria before approval.'),
+                             description=reviewed.marking_guide or 'Draft scoring criteria from the saved model answer.',
                              points=reviewed.max_score, partial_credit_allowed=True)]
         if source_originals:
             original = source_originals[index]
@@ -384,7 +296,7 @@ def confirm_import(job, request, db, user):
         db.add(RubricVersion(question_id=question.id, version_number=1, schema_version=2,
             rubric_json=rubric.model_dump(), grading_approach=request.grading_approach,
             source='ai', status='draft', change_summary='Imported exam/key; instructor review required.', created_by=user.id))
-        if source_originals or (request.exact_scoring and (reviewed.answer_key.strip() or reviewed.allow_missing_basis)):
+        if source_originals or (request.exact_scoring and reviewed.answer_key.strip()):
             from models import AnswerKeyVersion
             db.add(AnswerKeyVersion(question_id=question.id, version_number=1, status='draft',
                 mode='reference' if reviewed.answer_key.strip() else 'no_fixed_answer',
@@ -398,7 +310,6 @@ def confirm_import(job, request, db, user):
                 bindings=draft_scope_bindings(source_package, source_originals[index])), user, rubric.model_dump())
         ids.append(question.id)
     payload['imported_question_ids'] = ids
-    payload['deferred_question_ids'] = [qid for qid,reviewed in zip(ids,request.questions) if reviewed.allow_missing_basis and not reviewed.answer_key.strip() and not reviewed.marking_guide.strip()]
     if source_originals:
         from services.source_question_draft_service import snapshot_hash
         payload['imported_source_drafts'] = [dict(source_draft_id=reviewed.source_draft_id,

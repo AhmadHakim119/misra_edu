@@ -3,13 +3,7 @@
   const routeScope=MisraWorkspace.page;
   const routes={setup:'setup',upload:'upload',papers:'grading',export:'results',insights:'feedback',activity:'activity'};
   function render(){const id=MisraWorkspace.currentURL().searchParams.get('exam_id');if(!id)return;for(const [key,route] of [['recorded-agreement','evaluation'],['resolve-identities','identities']]){const a=document.getElementById(key);if(a)a.href=route+'.html?exam_id='+encodeURIComponent(id);}
-    const current=location.pathname.split('/').pop().replace('.html','');
-    const active={extraction:'grading',feedback:'grading'}[current]||current;
-    const steps=[['setup','Prepare exam','Questions & marking guide'],['upload','Upload papers','Student answers'],['grading','Grade & review','AI drafts & your decisions'],['results','Export grades','Check & download']];
-    document.getElementById('native-exam-navigation').innerHTML=`<div class="exam-workflow-steps">${steps.map(([page,title,help],i)=>`<a href="${page}.html?exam_id=${encodeURIComponent(id)}" ${active===page?'aria-current="page"':''}><span class="exam-step-number" aria-hidden="true">${i+1}</span><span><strong>${title}</strong><small>${help}</small></span></a>`).join('')}</div><details class="exam-more-tools"><summary>More tools</summary><div>${[['extraction','Check extracted answers'],['feedback','Class feedback'],['reviews','Review flagged papers'],['activity','Background activity']].map(([page,title])=>`<a href="${page}.html?exam_id=${encodeURIComponent(id)}" ${current===page?'aria-current="page"':''}>${title}</a>`).join('')}</div></details>`;
-    const switcher=document.getElementById('toggle-assessments');if(switcher)switcher.textContent='Switch exam';
-  }
-
+    document.getElementById('native-exam-navigation').innerHTML=[['setup','Rubric'],['upload','Upload papers'],['extraction','Extraction'],['grading','View & grade'],['feedback','Feedback'],['results','Results']].map(([page,title])=>`<a href="${page}.html?exam_id=${encodeURIComponent(id)}" ${location.pathname.endsWith('/'+page+'.html')?'aria-current="page"':''}>${title}</a>`).join('');}
   render();routeScope.listen(window,'misra:assessment-loaded',render);
   if(['setup','upload','grading','results','feedback'].includes(window.MisraWorkspacePage)) {
     document.getElementById('assessment-index').hidden=true;

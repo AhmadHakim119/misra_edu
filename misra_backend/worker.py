@@ -1,17 +1,17 @@
 """Run MISRA's OCR and grading worker.
 
-Windows uses an in-process worker with RQ's timer-based timeout. macOS uses
-SpawnWorker to avoid Objective-C runtime crashes after fork. Linux keeps Worker.
+Windows uses an in-process worker with RQ's timer-based timeout because the
+standard isolated Worker is a Unix process model. Linux keeps process isolation.
 Run this in a separate terminal from Uvicorn.
 """
 
 from __future__ import annotations
 
 import argparse
-import sys
+import os
 
 from dotenv import load_dotenv
-from rq import Queue, SimpleWorker, SpawnWorker, Worker
+from rq import Queue, SimpleWorker, Worker
 from rq.serializers import JSONSerializer
 from rq.timeouts import TimerDeathPenalty
 
@@ -25,15 +25,6 @@ class WindowsSimpleWorker(SimpleWorker):
     """RQ's documented Windows worker with a non-signal timeout mechanism."""
 
     death_penalty_class = TimerDeathPenalty
-
-
-def select_worker_class(platform: str | None = None):
-    platform = sys.platform if platform is None else platform
-    if platform == "win32":
-        return WindowsSimpleWorker
-    if platform == "darwin":
-        return SpawnWorker
-    return Worker
 
 
 def main() -> int:
@@ -60,7 +51,7 @@ def main() -> int:
         Queue("ocr", connection=connection, serializer=JSONSerializer),
         Queue("grading", connection=connection, serializer=JSONSerializer),
     ]
-    worker_class = select_worker_class()
+    worker_class = WindowsSimpleWorker if os.name == "nt" else Worker
     worker = worker_class(
         queues,
         connection=connection,
