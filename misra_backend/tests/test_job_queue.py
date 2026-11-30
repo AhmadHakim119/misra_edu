@@ -31,7 +31,7 @@ from routers.grading import continue_grading  # noqa: E402
 from schemas.grading_input import ContinueGradeRequest  # noqa: E402
 from services.inference_profiles import FULL_LOCAL_PROFILE, local_profile, profile_scope  # noqa: E402
 from services.job_execution_service import _grade_submission, execute_processing_job  # noqa: E402
-from services.job_queue_service import dispatch_processing_job, retry_processing_job  # noqa: E402
+from services.job_queue_service import dispatch_processing_job, job_to_dict, retry_processing_job  # noqa: E402
 from services.job_recovery_service import recover_orphaned_jobs  # noqa: E402
 from services.ocr_service import _clear_incomplete_extraction  # noqa: E402
 from services.grading_errors import GradingResponseValidationError
@@ -466,6 +466,34 @@ class ProcessingJobTests(unittest.TestCase):
         self.assertEqual(summary["healthy"], 1)
         self.assertEqual(summary["requeued"], 0)
         dispatch.assert_not_called()
+
+    def test_refresh_reconciles_recent_pause_when_rq_job_is_missing(self):
+        job = self._job(status="processing", rq_job_id="restarted-worker-job",
+                        payload={"activity_control": "pause"})
+        with patch("services.job_recovery_service.redis_connection") as redis:
+            summary = recover_orphaned_jobs(
+                self.db, reconcile_control_requests=True,
+                inspector=lambda _job, _connection: {"status": "missing"},
+            )
+        self.db.refresh(job)
+        self.assertEqual(job.status, "failed")
+        self.assertEqual(job_to_dict(job)["status"], "paused")
+        self.assertEqual(summary["checked"], 1)
+        self.assertEqual(summary["failed_at_limit"], 1)
+
+    def test_refresh_keeps_recent_pause_while_rq_job_is_still_running(self):
+        job = self._job(status="processing", rq_job_id="live-worker-job",
+                        payload={"activity_control": "pause"})
+        now = datetime.now()
+        with patch("services.job_recovery_service.redis_connection") as redis:
+            summary = recover_orphaned_jobs(
+                self.db, reconcile_control_requests=True, now=now,
+                inspector=lambda _job, _connection: {"status": "started", "last_heartbeat": now},
+            )
+        self.db.refresh(job)
+        self.assertEqual(job.status, "processing")
+        self.assertEqual(job_to_dict(job)["status"], "pausing")
+        self.assertEqual(summary["healthy"], 1)
 
     def test_finished_rq_delivery_alone_does_not_complete_grading(self):
         job = self._job(job_type='grade_submission', status='processing', attempt_count=1)

@@ -97,7 +97,9 @@ def job_to_dict(job: ProcessingJob) -> dict:
         "created_at": job.created_at,
         "started_at": job.started_at,
         "completed_at": job.completed_at,
-        "updated_at": job.updated_at,
+        # Activity uses this timestamp for its safe-checkpoint hint. Older rows
+        # may not have updated_at populated, so keep the API contract stable.
+        "updated_at": job.updated_at or job.created_at,
     }
 
 
@@ -148,7 +150,17 @@ def control_processing_job(job, db, action):
     job=lock_job(db,job.id)
     if not job:raise ValueError('Activity not found')
     if action=='resume':
-        if activity_status(job)!='paused':raise ValueError('Wait until the activity is paused before resuming.')
+        status = activity_status(job)
+        if status == 'pausing':
+            # The worker checks Redis and the durable payload at each safe
+            # checkpoint. Clearing both before that checkpoint cancels the
+            # requested pause without dispatching another job.
+            redis_connection().delete(activity_control_key(job.id))
+            job.payload={k:v for k,v in (job.payload or {}).items() if k!='activity_control'}
+            job.progress_message='Pause cancelled; processing continues'
+            db.flush()
+            return job
+        if status!='paused':raise ValueError('This activity is not paused and no pending pause can be cancelled.')
         redis_connection().delete(activity_control_key(job.id))
         job.payload={k:v for k,v in (job.payload or {}).items() if k!='activity_control'}
         db.flush()

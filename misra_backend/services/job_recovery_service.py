@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 import os
 from typing import Callable
 
+from sqlalchemy import or_
 from rq.exceptions import NoSuchJobError
 from rq.job import Job
 from sqlalchemy.orm import Session
@@ -60,6 +61,7 @@ def recover_orphaned_jobs(
     stale_after_seconds: int | None = None,
     now: datetime | None = None,
     inspector: Callable[[ProcessingJob, object], dict] | None = None,
+    reconcile_control_requests: bool = False,
 ) -> dict:
     """Reconcile stale MariaDB job rows with Redis and safely requeue orphans."""
     current_time = now or datetime.now()
@@ -86,10 +88,15 @@ def recover_orphaned_jobs(
         return summary
 
     inspect = inspector or inspect_rq_job
-    query = db.query(ProcessingJob).filter(
-        ProcessingJob.status.in_(ACTIVE_JOB_STATUSES),
-        ProcessingJob.updated_at < cutoff,
-    )
+    query = db.query(ProcessingJob).filter(ProcessingJob.status.in_(ACTIVE_JOB_STATUSES))
+    if reconcile_control_requests:
+        query = query.filter(or_(
+            ProcessingJob.updated_at < cutoff,
+            ProcessingJob.payload["activity_control"].as_string().in_(("pause", "cancel")),
+            ProcessingJob.payload["grading_stop_requested"].as_boolean().is_(True),
+        ))
+    else:
+        query = query.filter(ProcessingJob.updated_at < cutoff)
     if institution_id:
         query = query.filter(ProcessingJob.institution_id == institution_id)
     candidates = query.order_by(ProcessingJob.updated_at.asc()).limit(250).all()
@@ -105,11 +112,28 @@ def recover_orphaned_jobs(
         rq_status = str(snapshot.get("status") or "missing").lower()
         heartbeat = _naive_utc(snapshot.get("last_heartbeat"))
         heartbeat_is_recent = bool(heartbeat and heartbeat >= cutoff)
+        has_control_request = stop_requested(candidate)
 
         if rq_status in ACTIVE_RQ_STATUSES and (
             rq_status != "started" or heartbeat_is_recent
         ):
             summary["healthy"] += 1
+            continue
+        # For a deliberate pause/stop, an RQ job that is queued or no longer
+        # present cannot reach the checkpoint. Settle the request immediately
+        # rather than waiting for the general orphan timeout.
+        if has_control_request and rq_status in {"missing", "finished", "failed", "stopped", "canceled", "cancelled"}:
+            lock_grading_paper(db, candidate.job_type, candidate.submission_id, candidate.institution_id)
+            job = (
+                db.query(ProcessingJob)
+                .filter(ProcessingJob.id == candidate.id, ProcessingJob.status.in_(ACTIVE_JOB_STATUSES))
+                .populate_existing().with_for_update().first()
+            )
+            if job and stop_requested(job):
+                finish_stopped_job(job, db)
+                db.commit()
+                summary["failed_at_limit"] += 1
+                summary["job_ids"].append(job.id)
             continue
 
         lock_grading_paper(db, candidate.job_type, candidate.submission_id, candidate.institution_id)

@@ -309,8 +309,8 @@
     });
   }
 
-  const stableScripts = new Set(['../js/app.js', '../js/api.js', 'locale.js', 'workspace-shell.js']);
-  const stableStyles = new Set(['ledger.css', 'app.css', 'workspace-shell.css', 'teacher-ui.css'].map(source => new URL(source, appRoot).href));
+  const stableScripts = new Set(['../js/app.js', '../js/api.js', 'locale.js', 'workspace-shell.js', 'assistant.js']);
+  const stableStyles = new Set(['ledger.css', 'app.css', 'workspace-shell.css', 'teacher-ui.css', 'ai-ui.css'].map(source => new URL(source, appRoot).href));
   const scriptKey = source => source.split('?')[0];
   const isStableStyle = source => stableStyles.has(new URL(scriptKey(source), appRoot).href);
   const usedScripts = new Set(['workspace-shell.js']);

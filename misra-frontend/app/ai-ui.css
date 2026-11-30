@@ -1,0 +1,109 @@
+/* AI visual language for the Figtree/teal ledger UI. Uses only the ledger tokens
+   (--accent, --active, --warning, --line, --surface, --ink, --muted) so light, near-black and RTL all work. */
+
+/* ---- AI marker: every AI-produced block carries the same badge and card edge ---- */
+.ai-badge { display:inline-flex; align-items:center; gap:6px; padding:2px 10px; border-radius:99px; border:1px solid color-mix(in srgb, var(--accent) 45%, transparent); background:var(--active); color:var(--accent); font:700 13px/1.5 Figtree,"Segoe UI",sans-serif; white-space:nowrap; }
+.ai-spark { inline-size:14px; block-size:14px; flex:none; }
+.ai-card { margin-block:16px; padding:16px 18px; border:1px solid var(--line); border-inline-start:4px solid var(--accent); border-radius:12px; background:color-mix(in srgb, var(--active) 60%, var(--surface)); min-width:0; overflow-wrap:anywhere; }
+.ai-card-attention { border-inline-start-color:var(--warning); }
+.ai-card > header { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; margin-block-end:10px; }
+.ai-card h3 { margin:0; font-size:18px; line-height:1.3; }
+.ai-card h4 { margin:14px 0 6px; font-size:14px; }
+.ai-list { list-style:none; margin:0; padding:0; display:grid; }
+.ai-list > li { display:grid; gap:3px; padding-block:10px; border-block-start:1px solid var(--line); }
+.ai-list > li:first-child { border-block-start:0; padding-block-start:0; }
+.ai-list > li > strong { font-size:15px; }
+.ai-priority > li > strong::before { content:""; display:inline-block; inline-size:8px; block-size:8px; margin-inline-end:8px; border-radius:50%; background:var(--warning); }
+.ai-list .ai-action { color:var(--muted); font-size:14px; }
+.ai-shared { margin:10px 0 0; padding:10px 12px; border-radius:8px; background:var(--secondary); font-size:14px; }
+.ai-more { margin-block-start:10px; }
+.ai-more > summary { cursor:pointer; font-weight:600; padding-block:6px; }
+.ai-footnote { margin:12px 0 0; font-size:13px; }
+.ai-open { font-size:14px; justify-self:start; }
+.ai-flag { display:inline-block; margin-inline-start:6px; padding:0 8px; border:1px solid var(--warning); border-radius:99px; color:var(--warning); font:700 12px/1.6 Figtree,sans-serif; vertical-align:middle; }
+.criteria-table tr.criterion-flagged > td:first-child { border-inline-start:3px solid var(--warning); }
+
+/* ---- AI stage strip on the grading page ---- */
+.ai-stages { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; margin-block:12px; }
+.ai-stages > div { display:grid; gap:2px; padding:8px 12px; border-radius:8px; background:var(--secondary); border-inline-start:3px solid var(--line); }
+.ai-stages > div[data-state="done"] { border-inline-start-color:var(--accent); }
+.ai-stages > div[data-state="warn"] { border-inline-start-color:var(--warning); }
+.ai-stages span { color:var(--muted); font-size:14px; }
+@media (max-width:700px) { .ai-stages { grid-template-columns:1fr; } }
+
+/* ---- Evidence, rules and rationale live in one collapsed block ---- */
+.evidence-more { margin-block:20px; padding:12px 16px; border:1px solid var(--line); border-radius:12px; background:var(--surface); }
+.evidence-more > summary { cursor:pointer; font-weight:700; padding-block:4px; }
+.evidence-more h3 { margin:18px 0 6px; font-size:15px; }
+.evidence-more pre { white-space:pre-wrap; max-block-size:260px; overflow:auto; }
+
+/* ---- Mapping warnings on extraction ---- */
+.map-warning { display:flex; flex-wrap:wrap; align-items:start; gap:8px 12px; margin-block-end:12px; padding:10px 12px; border-radius:8px; border-inline-start:3px solid var(--warning); background:color-mix(in srgb, var(--warning) 10%, var(--surface)); }
+.map-warning p { margin:0 0 6px; font-size:14px; }
+.map-warning button { font-size:14px; }
+
+/* ---- Activity: elapsed time and pending actions ---- */
+.job-age { margin:6px 0 0; color:var(--muted); font-size:14px; }
+.job-age-stuck { color:var(--warning); }
+
+/* ---- Undo window ---- */
+.undo-region { position:fixed; inset-inline:0; inset-block-end:16px; z-index:70; display:grid; justify-items:center; gap:8px; padding-inline:12px; pointer-events:none; }
+.undo-toast { position:relative; pointer-events:auto; display:flex; flex-wrap:wrap; align-items:center; gap:8px 16px; max-inline-size:min(600px,100%); padding:12px 16px 14px; border-radius:12px; background:var(--ink); color:var(--surface); box-shadow:0 12px 32px rgb(0 0 0 / .3); overflow:hidden; }
+.undo-actions { display:flex; gap:8px; margin-inline-start:auto; }
+.undo-toast button { min-block-size:36px; padding-inline:14px; border:1px solid currentColor; border-radius:99px; background:transparent; color:inherit; font:600 14px Figtree,sans-serif; cursor:pointer; }
+.undo-toast button:focus-visible { outline:3px solid var(--focus); outline-offset:2px; }
+.undo-bar { position:absolute; inset-inline:0; inset-block-end:0; block-size:3px; background:var(--accent); transform-origin:left center; animation:undo-shrink var(--undo-ms,8s) linear forwards; }
+html[dir="rtl"] .undo-bar { transform-origin:right center; }
+@keyframes undo-shrink { to { transform:scaleX(0); } }
+
+/* ---- Progress bars: filled, not empty double outlines ---- */
+.dashboard progress, .job-progress, .record-row progress { appearance:none; -webkit-appearance:none; inline-size:100%; block-size:8px; border:0; border-radius:99px; background:var(--secondary); overflow:hidden; accent-color:var(--accent); }
+.dashboard progress::-webkit-progress-bar, .job-progress::-webkit-progress-bar, .record-row progress::-webkit-progress-bar { background:var(--secondary); border-radius:99px; }
+.dashboard progress::-webkit-progress-value, .job-progress::-webkit-progress-value, .record-row progress::-webkit-progress-value { background:var(--accent); border-radius:99px; transition:inline-size .3s ease; }
+.dashboard progress::-moz-progress-bar, .job-progress::-moz-progress-bar, .record-row progress::-moz-progress-bar { background:var(--accent); border-radius:99px; }
+
+/* ---- Dashboard: side cards size to their content ---- */
+.dashboard-side > .dashboard-panel { align-self:start; }
+.dashboard-exam-list[aria-busy="true"] > p, #dashboard-activity > p, #dashboard-review-state { color:var(--muted); }
+
+/* ---- Smoother page changes (soft navigation swaps content inside #workspace-content) ---- */
+@keyframes ai-page-in { from { opacity:0; transform:translateY(6px); } to { opacity:1; transform:none; } }
+#workspace-content > * { animation:ai-page-in .22s ease-out both; }
+
+/* ---- Mobile header: one scrolling row of destinations, not a wrapped pile ---- */
+@media (max-width:700px) {
+  .workspace-header { flex-wrap:wrap; }
+  .workspace-header nav { order:3; inline-size:100%; flex-wrap:nowrap; overflow-x:auto; scrollbar-width:none; padding-block-end:4px; }
+  .workspace-header nav::-webkit-scrollbar { display:none; }
+  .workspace-header nav a { flex:none; }
+}
+
+/* ---- Assistant ---- */
+.ai-assistant-launch { position:fixed; inset-inline-end:20px; inset-block-end:20px; z-index:50; display:inline-flex; align-items:center; gap:8px; min-block-size:48px; padding-inline:18px; border:0; border-radius:99px; background:var(--accent); color:var(--surface); font:700 15px Figtree,sans-serif; box-shadow:0 8px 24px rgb(0 0 0 / .25); cursor:pointer; }
+:root[data-theme="dark"] .ai-assistant-launch { color:#06201d; }
+.ai-assistant-launch:focus-visible, .ai-assistant-panel :focus-visible { outline:3px solid var(--focus); outline-offset:2px; }
+.ai-assistant-panel { position:fixed; inset-inline-end:20px; inset-block-end:80px; z-index:51; inline-size:min(400px,calc(100vw - 24px)); max-block-size:min(640px,calc(100dvh - 110px)); overflow:auto; padding:16px; border:1px solid var(--line); border-radius:16px; background:var(--surface); color:var(--ink); box-shadow:0 20px 48px rgb(0 0 0 / .28); }
+.ai-assistant-panel[hidden] { display:none; }
+.ai-assistant-panel header { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+.ai-assistant-panel h2 { margin:10px 0 4px; font-size:19px; }
+.ai-assistant-panel p { margin:6px 0; }
+.ai-assistant-next { display:block; margin-block:12px; padding:12px 14px; border-radius:12px; border:1px solid var(--accent); background:var(--active); text-decoration:none; color:var(--ink); }
+.ai-assistant-next strong { display:block; color:var(--accent); }
+.ai-assistant-links { display:flex; flex-wrap:wrap; gap:8px; margin:10px 0; padding:0; list-style:none; }
+.ai-assistant-links a { display:inline-block; padding:6px 12px; border:1px solid var(--line); border-radius:99px; text-decoration:none; color:var(--ink); font-size:14px; }
+.ai-assistant-links a:hover { border-color:var(--accent); }
+.ai-assistant-form { display:flex; gap:8px; margin-block-start:12px; }
+.ai-assistant-form input { flex:1; min-inline-size:0; min-block-size:44px; padding-inline:12px; border:1px solid var(--line); border-radius:99px; background:var(--secondary); color:var(--ink); font:inherit; }
+.ai-assistant-form button { min-block-size:44px; padding-inline:16px; border-radius:99px; }
+.ai-assistant-reply { margin-block-start:12px; padding:12px; border-radius:12px; background:var(--secondary); }
+.ai-assistant-source { color:var(--muted); font-size:13px; }
+@media (max-width:600px) {
+  .ai-assistant-panel { inset-inline:8px; inset-block-end:8px; inline-size:auto; max-block-size:78dvh; }
+  .ai-assistant-launch { inset-block-end:14px; inset-inline-end:14px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #workspace-content > * { animation:none; }
+  .undo-bar { animation:none; }
+  .dashboard progress::-webkit-progress-value { transition:none; }
+}

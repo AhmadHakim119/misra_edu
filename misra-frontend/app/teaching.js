@@ -145,8 +145,10 @@
 
     const control=e.target.closest('[data-preparation-action]');
     if(control){if(busy||!selected?.job?.id)return;const id=selected.job.id,action=control.dataset.preparationAction;
+      const apply=async()=>{const current=epoch;setBusy(true);try{await MisraAPI.controlActivity(id,action);const value=await MisraAPI.setupImport(exam,id);if(current===epoch)watch(value);}catch(error){if(current===epoch)status(error.message);}finally{if(current===epoch){setBusy(false);syncImportButton();}}};
+      if((action==='cancel'||action==='pause')&&window.MisraUndo){MisraUndo.defer({key:'prep:'+id,message:(action==='cancel'?'Cancelling this preparation':'Pausing this preparation')+' in a few seconds. Uploaded files and saved work are kept.',run:apply});return;}
       if(action==='cancel'&&!await MisraWorkspace.confirm('Cancel this preparation? Uploaded files and saved work are kept. A current AI request may finish first.'))return;
-      const current=epoch;setBusy(true);try{await MisraAPI.controlActivity(id,action);const value=await MisraAPI.setupImport(exam,id);if(current===epoch)watch(value);}catch(error){if(current===epoch)status(error.message);}finally{if(current===epoch){setBusy(false);syncImportButton();}}return;}
+      apply();return;}
 const open=e.target.closest('[data-quiz-job]'),retry=e.target.closest('[data-retry-quiz]');if(!open && !retry)return;if(busy || dirty && !await MisraWorkspace.confirm('Discard unsaved quiz request/proposal edits?'))return;clearDirty();const current=epoch;setBusy(true);try{const id=(open || retry).dataset[open?'quizJob':'retryQuiz'];if(retry)await MisraAPI.retryJob(id);const data=await MisraAPI.setupImport(exam,id);if(current===epoch){uncertain=false;watch(data);}}catch(e){if(current===epoch)status(e.message);}finally{if(current===epoch)setBusy(false);}});
   const creditLabels=[['full_credit_count','Full credit'],['partial_credit_count','Partial credit'],['zero_credit_count','No credit']];
   function renderCriterion(criterion,title,heading){

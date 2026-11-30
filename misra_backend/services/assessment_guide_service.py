@@ -157,12 +157,17 @@ def review_guide(db, exam):
         if not scope or scope.mode == 'disabled':
             source_warnings.append('No course-material retrieval for this question; key and rubric still apply.')
         routing = db.query(QuestionGradingPolicy).filter(QuestionGradingPolicy.question_id == question.id).first()
+        public_criteria = [
+            dict(id=criterion.get('id'), title=criterion.get('title', ''),
+                 description=criterion.get('description', ''), max_points=float(criterion.get('points', 0)))
+            for criterion in (rubric or {}).get('criteria', [])
+        ]
         rows.append(dict(question_id=question.id, question_number=definition['question_number'], language=definition['language'],
             current_question_number=question.question_number, current_question_text=question.question_text,
             grading_input=routing.mode if routing else 'adaptive',
             question_text=definition['question_text'], max_score=proposed_maximum, current_max_score=current_maximum,
             rubric_version_id=version.id if version else None, rubric_status=version.status if version else 'legacy',
-            rubric=rubric, answer_key=reference, needs_rubric_draft=needs_rubric_draft, source_exception=_scope(exception),
+            rubric=rubric, criteria=public_criteria, answer_key=reference, needs_rubric_draft=needs_rubric_draft, source_exception=_scope(exception),
             sources=_scope(scope), source_references=_labels(db, scope, exam), errors=issues, warnings=source_warnings))
         errors.extend(f'Question {question.question_number}: {issue}' for issue in issues)
     numbers = {}

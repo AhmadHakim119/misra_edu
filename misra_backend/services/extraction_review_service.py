@@ -4,6 +4,7 @@ from decimal import Decimal
 from typing import Any
 import hashlib
 import json
+import re
 
 from sqlalchemy.orm import Session
 
@@ -137,6 +138,45 @@ def build_extraction_review(submission_id: str, db: Session) -> dict[str, Any]:
     for source in sources:
         sources_by_answer.setdefault(source.answer_id, []).append(source)
 
+    # These are advisory mapping checks. They never reassign OCR fragments or
+    # change saved answer text. A later answer on an earlier page can be valid,
+    # so the instructor decides after inspecting the original document.
+    question_order = {question.id: index for index, question in enumerate(questions)}
+    answer_by_id = {answer.id: answer for answer in answers}
+    mapping_issues: dict[str, list[dict[str, Any]]] = {}
+
+    def flag(answer_id: str, code: str, message: str) -> None:
+        row = mapping_issues.setdefault(answer_id, [])
+        if not any(item['code'] == code and item['message'] == message for item in row):
+            row.append({'code': code, 'message': message})
+
+    mapped = [(source, answer_by_id.get(source.answer_id)) for source in sources]
+    mapped = [(source, answer) for source, answer in mapped if answer and answer.question_id in question_order]
+    for source, answer in mapped:
+        own_order = question_order[answer.question_id]
+        conflicting = [other for other, other_answer in mapped
+                       if question_order[other_answer.question_id] > own_order
+                       and other.page_index < source.page_index]
+        if conflicting:
+            flag(answer.id, 'page_question_order_conflict',
+                 'A later question has mapped work on an earlier page. Check that this fragment belongs to the selected question.')
+
+    def normalized_fragment(text: str | None) -> str:
+        return ' '.join(''.join(char.lower() if char.isalnum() else ' ' for char in (text or '')).split())
+
+    same_text: dict[str, set[str]] = {}
+    for source, answer in mapped:
+        text = normalized_fragment(source.extracted_text)
+        # Ignore tiny generic OCR snippets such as a test label or a repeated
+        # unit. Only a substantive identical fragment is mapping evidence.
+        if len(text) >= 40 and len(set(text.split())) >= 6:
+            same_text.setdefault(text, set()).add(answer.id)
+    for text, answer_ids_with_text in same_text.items():
+        if len(answer_ids_with_text) > 1:
+            for answer_id in answer_ids_with_text:
+                flag(answer_id, 'duplicate_fragment_mapping',
+                     'The same OCR fragment is mapped to more than one question. Check the original page before grading.')
+
     rows = []
     suspicious_answers = []
     missing_question_numbers = []
@@ -158,6 +198,7 @@ def build_extraction_review(submission_id: str, db: Session) -> dict[str, Any]:
             )
         else:
             source_tracked_count += 1
+            flags.extend(mapping_issues.get(answer.id, []))
             page_indices = sorted({source.page_index for source in answer_sources})
             if _has_noncontiguous_pages(page_indices):
                 flags.append(
@@ -190,6 +231,18 @@ def build_extraction_review(submission_id: str, db: Session) -> dict[str, Any]:
                         ),
                     }
                 )
+
+            leading_labels = sorted({
+                match.group(1)
+                for source in answer_sources
+                for match in [re.match(r'\s*(?:question|q\.?|السؤال)\s*([\w.-]+)', source.extracted_text or '', re.IGNORECASE)]
+                if match and match.group(1) != question.question_number
+            })
+            if leading_labels:
+                flags.append({
+                    'code': 'leading_question_label_mismatch',
+                    'message': 'The fragment begins with a different question label: ' + ', '.join(leading_labels) + '.',
+                })
 
         row = {
             "question": {

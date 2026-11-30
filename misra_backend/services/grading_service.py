@@ -268,6 +268,10 @@ error. Distinguish a wrong underlying method from correct later arithmetic using
 a wrong value. Explicit criterion conditions and approved policy remain binding.
 When evidence is ambiguous or missing, explain uncertainty rather than inventing student
 work or unsupported deductions. A citation shows where you looked, not proof of correctness.
+Never award full credit for a required result that is not visible or cannot be established
+from the cited student evidence. Use the listed zero-credit level when absence is confirmed.
+When the page or extraction is genuinely unclear, record the uncertainty and leave the
+criterion for instructor review rather than describing unseen work as complete.
 Return feedback in the student's language.
 The server computes the proposed total from the criterion marks. Your score field
 must equal that sum. A discrepancy is recorded and requires instructor review.

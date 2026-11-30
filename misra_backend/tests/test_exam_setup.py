@@ -426,6 +426,29 @@ class ExamSetupTests(unittest.TestCase):
         self.assertEqual(self.db.query(Question).count(), 0)
         self.assertEqual(self.db.query(RubricVersion).count(), 0)
 
+    def test_confirm_reports_duplicate_drafts_without_saving_any_question(self):
+        job = self.draft()
+        request = service.ConfirmImport(questions=[
+            dict(question_number='1', question_text='Explain the architecture trade-off.', marking_guide='Award a valid explanation.', max_score=2),
+            dict(question_number='2', question_text='Explain the architecture trade-off.', marking_guide='Award a valid explanation.', max_score=2),
+        ])
+        with self.assertRaises(HTTPException) as rejected:
+            exam_setup.confirm('e', job.id, request, self.db, self.user)
+        self.assertEqual(rejected.exception.status_code, 422)
+        self.assertIn('duplicates', str(rejected.exception.detail))
+        self.assertEqual(self.db.query(Question).count(), 0)
+
+    def test_confirm_reports_unsplit_question_boundary_without_saving_any_question(self):
+        job = self.draft()
+        request = service.ConfirmImport(questions=[
+            dict(question_number='1', question_text='Explain the first method. Question 2: explain the second method.', marking_guide='Award a valid explanation.', max_score=2),
+        ])
+        with self.assertRaises(HTTPException) as rejected:
+            exam_setup.confirm('e', job.id, request, self.db, self.user)
+        self.assertEqual(rejected.exception.status_code, 422)
+        self.assertIn('boundary', str(rejected.exception.detail))
+        self.assertEqual(self.db.query(Question).count(), 0)
+
     def test_duplicate_import_is_rejected_while_preparing(self):
         self.upload()
         with self.assertRaises(HTTPException) as error:self.upload()

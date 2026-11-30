@@ -57,6 +57,16 @@ class VerificationResponseTests(unittest.TestCase):
         self.assertFalse(result['inference']['format_correction_performed'])
         self.assertIsNone(result['inference']['reported_cost_usd'])
 
+    def test_generic_ocr_caveat_is_a_single_summary_note_not_a_criterion_flag(self):
+        response = deepcopy(self.response)
+        response['criteria'][0].update(verdict='needs_review',
+            explanation='This relies on untrusted OCR evidence; confirm the original page.')
+        result = verify(self.package, self.candidate,
+            completion_fn=Mock(return_value=self.completion(json.dumps(response))))
+        self.assertEqual(result['criteria'][0]['verdict'], 'supported')
+        self.assertIn('OCR evidence remains an uncalibrated reading', result['summary'])
+        self.assertEqual(result['status'], 'checked')
+
     def test_invalid_json_schema_and_criterion_ids_fail_closed_after_two_calls(self):
         responses = ['PRIVATE invalid JSON', self.malformed,
                      json.dumps({**self.response, 'summary': ''})]

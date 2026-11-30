@@ -16,7 +16,9 @@ from services.grading_errors import GradingResponseValidationError
 from services.grading_control import GradingStopped, STAGE_PROGRESS, check_grading_active, grading_checkpoint, grading_stage
 from services.inference_service import LocalInferenceError, LocalInferenceInputError
 from services.free_model_gateway import RoutedInferenceError
-from services.job_queue_service import finish_stopped_job, lock_grading_paper, lock_job, stop_requested, redis_connection, activity_control_key
+from services.job_queue_service import (activity_control_key, dispatch_processing_job,
+                                        finish_stopped_job, lock_grading_paper, lock_job,
+                                        redis_connection, stop_requested)
 
 PROFILE_SUPPORT_VERSION = 4
 logger = logging.getLogger(__name__)
@@ -260,6 +262,20 @@ def execute_processing_job(processing_job_id: str) -> None:
                 finish_stopped_job(job, db)
                 db.commit()
                 logger.info('Grading stopped for job %s. No further answers will be processed.', processing_job_id)
+                return
+            if isinstance(error, GradingStopped):
+                # A user can press "Keep running" while this worker is crossing a
+                # checkpoint.  The Redis signal has then been removed, but this
+                # attempt has already raised.  Continue from durable saved work on
+                # one fresh RQ attempt; never create another ProcessingJob row.
+                job.status = 'retrying'
+                job.rq_job_id = None
+                job.error_message = None
+                job.completed_at = None
+                job.progress_message = 'Pause cancelled; resuming saved work'
+                db.commit()
+                dispatch_processing_job(job, db)
+                logger.info('Pause cancellation raced with checkpoint for job %s; requeued the same job.', processing_job_id)
                 return
             safe_error = safe_error_message(error)
             validation_failed = isinstance(error, GradingResponseValidationError)

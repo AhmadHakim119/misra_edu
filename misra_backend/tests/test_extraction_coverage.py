@@ -103,6 +103,27 @@ class CoverageTests(unittest.TestCase):
         package,*_ = build_grading_package(self.db.query(Answer).one(),self.q,self.db,"text_only")
         self.assertEqual(package["extraction_coverage"]["inventory_version"],2)
 
+    def test_server_mapping_flags_do_not_move_conflicting_fragments(self):
+        second = Question(id='q2', institution_id='i', exam_id='e', question_number='2',
+            question_text='Explain energy', max_score=2, rubric_json=self.rubric, order_index=1)
+        self.db.add(second)
+        answer = Answer(institution_id='i', submission_id='s', question_id='q', raw_ocr_text='Question 2 detailed repeated response with several unique words')
+        other = Answer(institution_id='i', submission_id='s', question_id='q2', raw_ocr_text='Question 2 detailed repeated response with several unique words')
+        self.db.add_all([answer, other]); self.db.flush()
+        text = 'Question 2 detailed repeated response with several unique words'
+        self.db.add_all([
+            AnswerSource(answer_id=answer.id, page_index=3, segment_index=0, question_number='1', extracted_text=text, ocr_segment={}),
+            AnswerSource(answer_id=other.id, page_index=0, segment_index=0, question_number='2', extracted_text=text, ocr_segment={}),
+        ])
+        self.db.commit()
+        report = build_extraction_review('s', self.db)
+        row = next(item for item in report['questions'] if item['question']['id'] == 'q')
+        codes = {item['code'] for item in row['mapping_flags']}
+        self.assertIn('page_question_order_conflict', codes)
+        self.assertIn('leading_question_label_mismatch', codes)
+        self.assertIn('duplicate_fragment_mapping', codes)
+        self.assertEqual(self.db.get(Answer, answer.id).question_id, 'q')
+
     def test_untranscribed_region_blocks_grading_before_any_provider_call(self):
         report = self.extract([{"bounding_box":BOX,"segment_indices":[0]},
             {"bounding_box":dict(BOX,y=.6),"segment_indices":[],"note":"Unclear handwritten line"}])

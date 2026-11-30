@@ -44,7 +44,10 @@ def main() -> int:
     load_dotenv()
 
     with SessionLocal() as db:
-        recovery = recover_orphaned_jobs(db)
+        # A pending control request has no useful work to preserve after its RQ
+        # delivery vanished during a worker restart. Reconcile it immediately;
+        # ordinary interrupted jobs still follow their retry-safe orphan policy.
+        recovery = recover_orphaned_jobs(db, reconcile_control_requests=True)
         removed_logs = purge_expired_audit_logs(db)
     print(
         "Job recovery: "

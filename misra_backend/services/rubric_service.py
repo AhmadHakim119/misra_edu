@@ -134,8 +134,10 @@ GRADING POLICY (authoritative JSON)
 {policy_json}
 
 INSTRUCTIONS
-1. Create atomic criteria. Do not combine a proof, calculation, diagram, and final
-   conclusion into one large criterion when they can be evaluated separately.
+1. Treat the supplied answer key as required input. Create one specific, separately
+   creditable observable criterion for each distinct key point. Do not combine a proof,
+   calculation, diagram, and final conclusion into one large criterion when they can be
+   evaluated separately. Never use vague criteria such as "good answer" or "shows understanding".
 2. Use 2-7 criteria unless the question genuinely needs fewer or more.
 3. Criterion points must sum exactly to {max_score}.
 4. Give every criterion a stable short snake_case id and a concise title.

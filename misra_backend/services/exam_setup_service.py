@@ -344,6 +344,22 @@ def confirm_import(job, request, db, user):
     numbers = [q.question_number.strip().lower() for q in request.questions]
     if any(not n for n in numbers) or len(numbers) != len(set(numbers)):
         raise HTTPException(422, 'Every question needs a unique number.')
+    def normalized_question(value):
+        return re.sub(r'\W+', ' ', value.casefold()).strip()
+    normalized = [normalized_question(question.question_text) for question in request.questions]
+    for index, text in enumerate(normalized):
+        if not text:
+            continue
+        for other_index in range(index):
+            other = normalized[other_index]
+            overlap = len(set(text.split()) & set(other.split())) / max(1, len(set(text.split()) | set(other.split())))
+            if text == other or overlap >= .92:
+                raise HTTPException(422, f'Questions {request.questions[other_index].question_number} and {request.questions[index].question_number} appear to be duplicates. Review the imported draft before saving.')
+        # A second numbered question in one draft means the page reader failed to
+        # split a boundary. Do not guess which text belongs to which question.
+        boundary = re.search(r'\b(?:question|q\.?|السؤال)\s*([0-9]+)\b', text)
+        if boundary and boundary.group(1) != re.sub(r'\D+', '', numbers[index]):
+            raise HTTPException(422, f'Question {request.questions[index].question_number} contains another question boundary. Split and review it before saving.')
     from services.grading_scope_service import active_questions
     existing = active_questions(db.query(Question).filter(Question.exam_id == payload['exam_id']).all())
     collisions = set(numbers) & {q.question_number.strip().lower() for q in existing}

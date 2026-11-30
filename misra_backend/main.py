@@ -9,7 +9,7 @@ from services.frontend_routes import mount_frontend
 from dotenv import load_dotenv
 from database import engine, Base
 import models
-from routers import admin_operations, admin_users, answer_keys, auth, batches, evaluation, exams, exports, grading, grading_policies, identity_routes, instructor_preferences, jobs, ocr, questions, results, review_resolution, rubric_resolution, rubric_suggestions, rubric_versions
+from routers import admin_operations, admin_users, answer_keys, assistant, auth, batches, evaluation, exams, exports, grading, grading_policies, identity_routes, instructor_preferences, jobs, ocr, questions, results, review_resolution, rubric_resolution, rubric_suggestions, rubric_versions
 from services.gemini_client import DEFAULT_MODEL
 from services.auth_dependencies import require_instructor
 from services.job_queue_service import redis_connection
@@ -88,6 +88,7 @@ app.include_router(answer_keys.router, dependencies=protected)
 app.include_router(instructor_preferences.router, dependencies=protected)
 app.include_router(exports.router, dependencies=protected)
 app.include_router(jobs.router, dependencies=protected)
+app.include_router(assistant.router, dependencies=protected)
 app.include_router(exam_setup.router, dependencies=protected)
 app.include_router(course_materials.router, dependencies=protected)
 app.include_router(material_library.router, dependencies=protected)
