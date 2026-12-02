@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "registered_on": "2026-12-03",
+  "provider_settings": {"temperature": 0, "max_completion_tokens": 2048, "attempts": 2},
+  "bootstrap": {"samples": 5000, "seed": 171, "confidence_level": 0.95},
+  "tolerance": {"marks": 0.5, "fraction_of_maximum": 0.1},
+  "f25_targets": {"exact_all_expected_min": 0.8, "flag_recall_min": 0.9},
+  "historical_routing_thresholds": {"misra_no_rag": 96.0, "misra_bm25": 97.0},
+  "cohorts": {"F24": {"answers": 64, "papers": 17}, "F25": {"answers": 18, "papers": 7}},
+  "frozen_sha256": {
+    "approval-record.json": "a3cd1dd1dfdf6d4411ae241798c5b3280e757971afb2921213dc1b3b73549f5c",
+    "marking-guide-DRAFT.json": "ead7ba4fa3f21776065cba44546d351b5e1433ccbf4db4e303a64d5cb0f6f445",
+    "frozen-cohorts-v1/manifest.json": "11ac3ce9fc7c4afdc84fb1ef2cac53494351b6f61139619a65c873480a6817cf",
+    "frozen-cohorts-v1/F24-cases.json": "1484fdff263c87fb4944674de69d33d61c6c4b0beba4d447ee0d2522cb78a60d",
+    "frozen-cohorts-v1/F25-cases.json": "bfa46c086dc59238f19a60b0f12c1a318655d6a25a7598ba46df3e53b55d1921",
+    "frozen-cohorts-v1/F24-references.json": "240bdfcd4ce287a18204ae5739a5d7284601093e3b1fc239284c35ad9d5ea494",
+    "frozen-cohorts-v1/F25-references.json": "63d5da611a47324e7794a19de7a1a027f81e50be514fc759a729e345c77545d1",
+    "deepseek-v4.1-pilot-v1/calibration/predictions.json": "47e4db538bf98ff12ef5d830f6839c4d4f967f2000964b4d5b31b7323b053688",
+    "deepseek-v4.1-pilot-v1/test/predictions.json": "59aa17f55bd9d45741e759bec48c2b0c87400e55a331e527f6124bb62bd3bc5a"
+  }
+}
