@@ -1,3 +1,4 @@
+import json
 import os
 import tempfile
 import unittest
@@ -17,13 +18,49 @@ from models import Answer, AnswerSource, Question, Submission
 from services.ocr_service import (
     OCRPageResult, OCRSegment, _is_cover_mark, _question_for_segment,
     _normalize_question_number, _visual_mapping_second_pass,
-    assert_reprocessing_allowed, process_submission,
+    assert_reprocessing_allowed, extract_page, process_submission,
 )
 from services.whole_paper_mapping_service import reconcile_paper
 from services.extraction_review_service import build_extraction_review
 
 
 class OcrEvidenceTests(unittest.TestCase):
+    def test_page_reading_retries_coordinates_outside_the_normalized_scale(self):
+        page = {"page_language": "en", "identity_legibility": "not_found", "segments": [],
+                "answer_regions": [{"bounding_box": {"x": 800, "y": 340, "width": 100, "height": 40}}]}
+        invalid = json.dumps(page)
+        page["answer_regions"][0]["bounding_box"] = {"x": .8, "y": .34, "width": .1, "height": .04}
+        valid = json.dumps(page)
+        with patch("services.ocr_service.Image.open"), \
+             patch("services.ocr_service.generate", side_effect=[invalid, valid]) as generate:
+            result = extract_page(b"synthetic")
+        self.assertEqual(generate.call_count, 2)
+        self.assertIn('declare "normalized_1000"', generate.call_args.kwargs["contents"][0])
+        self.assertEqual(result.answer_regions[0].bounding_box.x, .8)
+
+    def test_page_reading_normalizes_only_explicit_thousandths(self):
+        box = {"x": 800, "y": 340, "width": 100, "height": 40}
+        page = {"page_language": "en", "identity_legibility": "not_found",
+                "coordinate_scale": "normalized_1000", "segments": [
+                    {"text": "synthetic", "language": "en", "legibility": "clear",
+                     "has_math": False, "bounding_box": box}],
+                "answer_regions": [{"bounding_box": box, "segment_indices": [0]}]}
+        with patch("services.ocr_service.Image.open"), \
+             patch("services.ocr_service.generate", return_value=json.dumps(page)) as generate:
+            result = extract_page(b"synthetic")
+        generate.assert_called_once()
+        self.assertEqual(result.segments[0].bounding_box.x, .8)
+        self.assertEqual(result.answer_regions[0].bounding_box.height, .04)
+
+    def test_page_reading_does_not_accept_out_of_bounds_boxes_after_retry(self):
+        invalid = json.dumps({"page_language": "en", "identity_legibility": "not_found", "segments": [],
+                              "answer_regions": [{"bounding_box": {"x": .9, "y": .3, "width": .3, "height": .1}}]})
+        with patch("services.ocr_service.Image.open"), \
+             patch("services.ocr_service.generate", return_value=invalid) as generate:
+            with self.assertRaisesRegex(ValueError, r"No extraction was saved\."):
+                extract_page(b"synthetic")
+        self.assertEqual(generate.call_count, 2)
+
     def test_whole_paper_reconciliation_corrects_strong_topic_conflict(self):
         questions = [
             Question(id="q1", question_number="1", question_text="Use NLTK stemmers and stopwords in Python"),

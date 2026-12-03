@@ -4,14 +4,14 @@ import hashlib
 import math
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from typing import Literal
-from services.inference_service import complete
+from services.inference_service import complete, configuration
 from services.grading_decision_service import (
     CriterionDecisionCheck, METHOD_CREDIT_INSTRUCTIONS, decision_findings, compare_decision_checks,
 )
 from services.grading_policy_checks import policy_arithmetic_audit
 from services.grading_errors import GradingResponseValidationError
 
-VERIFICATION_PROMPT_VERSION = 'v9-criterion-specific-review'
+VERIFICATION_PROMPT_VERSION = 'v10-explicit-verdict-values'
 GENERIC_OCR_CAVEAT = ('untrusted ocr evidence', 'ocr evidence must be confirmed', 'ocr must be confirmed')
 
 
@@ -45,7 +45,9 @@ equivalent work meeting the criterion receives the same credit. Return JSON exac
 "decision_check":{"criterion_kind":"method","method_status":"uncertain",
 "alternative_method":"uncertain","work_status":"unclear","error_type":"unclear",
 "error_origin":"unclear","policy_status":"ambiguous","reason":"..."}}],"summary":"..."}.
-This is a structure example; choose each field's allowed value from the evidence.
+This is a structure example. For verdict, use exactly "supported" when the mark
+is supported by the evidence, or "needs_review" when a human check is needed.
+Never return "approved", "correct", or any other verdict. Only instructors approve marks.
 Return every criterion exactly once. Your verdict is an AI check, not ground truth.
 Do not flag every criterion merely because OCR is fallible. Put that global limitation
 once in summary. Flag a criterion only for a concrete criterion-specific reason: missing
@@ -75,7 +77,10 @@ conflict supported merely because the assessor calls it rounding/follow-through.
     rejected_hash = None
     correction = ''
     alternate = ()
-    response_schema = VerificationResult.model_json_schema()
+    # The pinned Gemini route can reject the verifier's nested optional schema.
+    # It still requests a JSON object and runs the same local validation below.
+    response_schema = (None if configuration('verification')['provider'] == 'openrouter'
+                       else VerificationResult.model_json_schema())
     for attempt in range(2):
         contents = [prompt + correction + payload, *images]
         completion = (completion_fn(contents, task='verification') if completion_fn else
@@ -103,6 +108,7 @@ conflict supported merely because the assessor calls it rounding/follow-through.
             '\nFORMAT CORRECTION — ONE ATTEMPT ONLY:\n' + reason + '\n'
             'Return complete verification JSON with criteria and summary. Include each '
             'candidate criterion exactly once, with decision_check inside its object. '
+            'Each verdict must be exactly "supported" or "needs_review". '
             'Recheck the SAME evidence and proposed marks below; do not change scores, '
             'invent missing evidence, or grant approval. If uncertain, use needs_review.\n'
         )

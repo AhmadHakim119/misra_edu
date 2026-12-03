@@ -66,6 +66,21 @@ class NativePipelineTests(unittest.TestCase):
         self.assertNotIn('missing-synthetic',json.dumps(sent))
         self.assertEqual(self.db.query(GradingRun).one().response_json['verification']['status'],'needs_review')
 
+    def test_openrouter_verifier_corrects_invalid_verdict_without_schema_transport(self):
+        response = {'criteria': [{'criterion_id': 'logic', 'verdict': 'approved',
+                                 'explanation': 'Synthetic check.'}], 'summary': 'Synthetic summary.'}
+        corrected = deepcopy(response)
+        corrected['criteria'][0]['verdict'] = 'supported'
+        with patch.dict(os.environ, {'VERIFICATION_PROVIDER': 'openrouter',
+                                     'VERIFICATION_MODEL': 'google/gemini-3.1-flash-lite'}), \
+             patch('services.inference_service.complete_openrouter', side_effect=[
+                 FreeCompletion(json.dumps(response), {}), FreeCompletion(json.dumps(corrected), {})]) as hosted:
+            result = verify({'rubric': self.rubric}, self.result())
+        self.assertEqual([call.kwargs['response_schema'] for call in hosted.call_args_list], [None, None])
+        self.assertIn('"supported" or "needs_review"', hosted.call_args.args[0][0])
+        self.assertEqual(result['original_model_response']['criteria'][0]['verdict'], 'supported')
+        self.assertTrue(result['inference']['format_correction_performed'])
+
     def test_verification_failure_saves_no_grade(self):
         with patch.dict(os.environ,{'VERIFICATION_ENABLED':'true','GRADING_PROVIDER':'gemini'}), \
              patch('services.grading_service.generate',return_value=json.dumps(self.result())), \

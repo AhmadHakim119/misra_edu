@@ -4,7 +4,7 @@ from PIL import Image
 import io
 import json
 from typing import Callable, Optional, Literal
-from pydantic import BaseModel, ValidationError, Field, StrictInt
+from pydantic import BaseModel, Field, StrictInt
 from pdf2image import convert_from_bytes, convert_from_path
 from sqlalchemy.orm import Session
 import logging
@@ -95,7 +95,11 @@ Rules:
 - For every answer segment, return one tight bounding_box around the complete
   visible answer region. Coordinates are normalized relative to the full page:
   x is distance from the left edge, y is distance from the top edge, and width
-  and height describe the rectangle. Every value must be between 0 and 1.
+  and height describe the rectangle. Use integer thousandths of the full page:
+  25% is 250 and 100% is 1000. Set coordinate_scale to "normalized_1000".
+  Use the same scale in segments and answer_regions, never absolute pixels.
+  Divide x and width by the full page width, and y and height by the full page
+  height, then multiply by 1000. Keep x + width and y + height at most 1000.
 - If no student name or ID is visible anywhere on the page, set student_name and student_id to null and identity_legibility to "not_found".
 - If a name/ID area exists but cannot be read clearly, set identity_legibility to "illegible".
 - Return printed_question_number on each segment when its printed question heading
@@ -147,6 +151,7 @@ number merely because that later label also exists in the assessment.
 
 {
   "page_language": "ar | en | mixed",
+  "coordinate_scale": "normalized_1000",
   "segments": [
     {
       "question_number": "string like '3' or '3a', or null if not part of a question's handwritten answer",
@@ -156,10 +161,10 @@ number merely because that later label also exists in the assessment.
       "has_math": true or false,
       "math_notation": "LaTeX string if has_math is true, otherwise null",
       "bounding_box": {
-        "x": 0.10,
-        "y": 0.25,
-        "width": 0.80,
-        "height": 0.18
+        "x": 100,
+        "y": 250,
+        "width": 800,
+        "height": 180
       },
       "content_role": "answer | marking | identity_or_header | printed_prompt",
       "printed_question_number": "visible printed heading label or null"
@@ -169,7 +174,7 @@ number merely because that later label also exists in the assessment.
   "student_id": "string or null",
   "identity_legibility": "clear | partial | illegible | not_found",
   "page_role": "cover | answers | mixed",
-  "answer_regions": [{"bounding_box":{"x":0.1,"y":0.25,"width":0.8,"height":0.18},"segment_indices":[0],"note":null}],
+  "answer_regions": [{"bounding_box":{"x":100,"y":250,"width":800,"height":180},"segment_indices":[0],"note":null}],
   "coverage_reported_complete": true,
   "coverage_notes": null
 }
@@ -252,6 +257,34 @@ def _split_pdf(pdf_bytes: bytes) -> list[bytes]:
 
 # ---------- Core OCR call (pure function, no DB access) ----------
 
+def _parse_ocr_page(raw_response: str) -> OCRPageResult:
+    """Normalize explicitly declared thousandths, then validate every region."""
+    payload = json.loads(raw_response)
+    if not isinstance(payload, dict):
+        raise ValueError('Expected a page object.')
+    scale = payload.pop('coordinate_scale', 'normalized_1')
+    if scale == 'normalized_1000':
+        for field in ('segments', 'answer_regions'):
+            items = payload.get(field, [])
+            if not isinstance(items, list):
+                raise ValueError('Expected a list of page items.')
+            for item in items:
+                if not isinstance(item, dict):
+                    raise ValueError('Expected a page item object.')
+                box = item.get('bounding_box')
+                if box is None:
+                    continue  # The schema still requires a box for answer regions.
+                if not isinstance(box, dict) or not all(
+                    type(box.get(key)) is int and 0 <= box[key] <= 1000
+                    for key in ('x', 'y', 'width', 'height')
+                ):
+                    raise ValueError('Thousandth-scale boxes must use integers from 0 to 1000.')
+                item['bounding_box'] = {key: box[key] / 1000 for key in ('x', 'y', 'width', 'height')}
+    elif scale != 'normalized_1':
+        raise ValueError('Unknown page coordinate scale.')
+    return OCRPageResult.model_validate(payload)
+
+
 def extract_page(
     image_bytes: bytes,
     known_question_numbers: list[str] | None = None,
@@ -289,16 +322,22 @@ def extract_page(
     raw_response = generate(contents=[prompt, image], json_mode=True)
 
     try:
-        parsed = json.loads(raw_response)
-        return OCRPageResult(**parsed)
-    except (json.JSONDecodeError, ValidationError):
-        retry_prompt = prompt + "\n\nIMPORTANT: Your previous response contained invalid JSON (likely unescaped backslashes). Ensure every backslash in every field is properly escaped as \\\\ so the output is strictly valid JSON."
+        return _parse_ocr_page(raw_response)
+    except ValueError as error:
+        if isinstance(error, json.JSONDecodeError):
+            correction = 'Return one valid JSON object and escape backslashes in string values.'
+        else:
+            correction = (
+                'Return every field in the specified JSON shape. Always declare "normalized_1000" '
+                'and use 0–1000 integers for every box in segments and answer_regions. '
+                'Check that every box stays inside the page.'
+            )
+        retry_prompt = f"{prompt}\n\nPrevious response failed validation. {correction}"
         raw_response = generate(contents=[retry_prompt, image], json_mode=True)
         try:
-            parsed = json.loads(raw_response)
-            return OCRPageResult(**parsed)
-        except (json.JSONDecodeError, ValidationError) as e:
-            raise ValueError(f"OCR response failed validation after retry: {e}") from e
+            return _parse_ocr_page(raw_response)
+        except ValueError:
+            raise ValueError("OCR response failed validation after retry. No extraction was saved.") from None
 
 
 # ---------- Orchestration: one submission at a time ----------
