@@ -65,13 +65,24 @@ async function fixture(page,{graded=true,failCorrection=false,admin=false,pageCo
 
 test('native rubric → upload → extraction correction → grading → feedback/results',async({page})=>{
   const state=await fixture(page,{graded:false});
-  await page.goto('/app/setup.html?exam_id=e');await expect(page.locator('#guide-questions-stage')).toBeVisible();
-  await page.locator('[data-guide-question="q"]').first().click();await page.locator('[data-author-draft]').click();await page.locator('#ac-0-title').fill('Correct formula and units');await page.locator('#guide-review-tab').click();await page.locator('#guide-confirm').check();await page.locator('#guide-approve').click();await expect(page.locator('#guide-approval-state')).toContainText('approved');
+  await page.goto('/app/setup.html?exam_id=e');
+  await page.getByRole('button',{name:'Continue with saved questions',exact:true}).click();
+  await expect(page.locator('#guide-questions-stage')).toBeVisible();
+  await page.locator('#guide-outline [data-guide-question="q"]').click();
+  await page.getByRole('button',{name:'Create editable draft',exact:true}).click();
+  await page.locator('summary').filter({hasText:'Detailed criteria & credit levels'}).click();
+  await page.getByRole('textbox',{name:'Criterion 1 name'}).fill('Correct formula and units');
+  await page.getByRole('button',{name:'Review whole guide',exact:true}).click();
+  await page.locator('#guide-confirm').check();await page.locator('#guide-approve').click();await expect(page.locator('#guide-approval-state')).toContainText('approved');
   await page.locator('#native-exam-navigation a[href^="upload"]').click();await expect(page.locator('#ledger-upload')).toBeVisible();
   await page.locator('#ledger-files').setInputFiles({name:'synthetic.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF-synthetic')});await page.locator('#ledger-upload-submit').click();await expect(page.locator('#upload-accepted')).toContainText('completed');await page.locator('[data-open-saved-paper="s"]').first().click();await expect(page).toHaveURL(/\/app\/extraction.html/);
   await page.locator('[data-source="seg"] textarea').fill('W = Fd = 246 J.');await page.getByRole('button',{name:'Save correction',exact:true}).click();await expect(page.locator('#extraction-state')).toContainText('ready');expect(state.text).toBe('W = Fd = 246 J.');
-  await page.locator('#start-grading').click();await expect(page).toHaveURL(/\/app\/grading.html/);await expect(page.locator('.agent-strip')).toContainText('Verification agent');await expect(page.getByRole('heading',{name:'Verification findings'})).toBeVisible();await expect(page.locator('#original-paper')).toBeVisible();if(await page.locator('#review-evidence-checked').count())await page.locator('#review-evidence-checked').check();await page.getByRole('button',{name:'Save instructor grade',exact:true}).click();await expect.poll(()=>state.reviewed).toBe(true);
-  await page.locator('#native-exam-navigation a[href^="feedback"]').click();await expect(page.locator('.insight-question-stats dd').first()).toHaveText('1');
+  await page.locator('#start-grading').click();await expect(page).toHaveURL(/\/app\/grading.html/);
+  await expect(page.locator('.agent-strip')).toContainText('Verification agent');
+  await expect(page.getByText('Check formula support.',{exact:true})).toBeVisible();
+  await expect(page.locator('#original-paper')).toBeVisible();if(await page.locator('#review-evidence-checked').count())await page.locator('#review-evidence-checked').check();await page.getByRole('button',{name:'Save instructor grade',exact:true}).click();await expect.poll(()=>state.reviewed).toBe(true);
+  await page.locator('#native-exam-navigation summary').click();
+  await page.getByRole('link',{name:'Class feedback',exact:true}).click();await expect(page.locator('.insight-question-stats dd').first()).toHaveText('1');
   await page.locator('#native-exam-navigation a[href^="results"]').click();await expect(page.locator('#native-export-checks')).toContainText('1 included');const download=page.waitForEvent('download');await page.locator('#native-export-csv').click();expect((await download).suggestedFilename()).toBe('synthetic-grades.csv');
   expect(state.writes.some(w=>w.path.endsWith('/marking-guide/approve'))).toBeTruthy();
   await expect(page.locator('a[href*="/pages/"]')).toHaveCount(0);
