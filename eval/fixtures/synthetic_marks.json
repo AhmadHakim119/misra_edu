@@ -1,0 +1,15 @@
+{
+  "reference": [2, 1, 0, 1],
+  "misra_no_rag": [
+    {"score": 2, "flagged": false, "hard_flagged": false},
+    {"score": 1, "flagged": false, "hard_flagged": false},
+    {"score": 1, "flagged": false, "hard_flagged": false, "final_points": 0},
+    {"score": null, "flagged": null, "hard_flagged": true, "final_points": 1}
+  ],
+  "misra_bm25": [
+    {"score": 2, "flagged": false, "hard_flagged": false},
+    {"score": 0, "flagged": true, "hard_flagged": false},
+    {"score": 0, "flagged": true, "hard_flagged": true},
+    {"score": 1, "flagged": false, "hard_flagged": false}
+  ]
+}

@@ -1,0 +1,43 @@
+[
+  {
+    "answer_id": "synthetic-A-1", "paper_id": "A", "group_id": "A", "exam_version": "F24", "question_id": "1",
+    "student_text": "The result is 4 because 2 plus 2 is 4.", "policy": {"equivalent_methods": "Accept valid addition."},
+    "question": {"text": "Add 2 and 2.", "answer_key": "2 + 2 = 4", "max_score": 2, "score_step": 1,
+      "criteria": [{"id": "method", "points": 1, "scoring_type": "binary", "description": "Adds two and two."},
+                   {"id": "result", "points": 1, "scoring_type": "binary", "description": "Gives four."}]},
+    "fake_responses": [
+      {"criteria": [{"id": "method", "points": 1}, {"id": "result", "points": 1}], "score": 2, "needs_review": false},
+      {"criteria": [{"id": "method", "points": 1}, {"id": "result", "points": 1}], "score": 2, "needs_review": false}
+    ]
+  },
+  {
+    "answer_id": "synthetic-A-2", "paper_id": "A", "group_id": "A", "exam_version": "F24", "question_id": "2",
+    "student_text": "4", "policy": {},
+    "question": {"text": "What is 8 divided by 2?", "answer_key": "4", "max_score": 1, "score_step": 1,
+      "criteria": [{"id": "result", "points": 1, "scoring_type": "binary", "description": "Gives four."}]},
+    "fake_responses": [
+      {"criteria": [{"id": "result", "points": 1}], "score": 1, "needs_review": false},
+      {"criteria": [{"id": "result", "points": 1}], "score": 1, "needs_review": false}
+    ]
+  },
+  {
+    "answer_id": "synthetic-B-1", "paper_id": "B", "group_id": "B", "exam_version": "F25", "question_id": "1",
+    "student_text": "I don't know.", "policy": {},
+    "question": {"text": "Name the first month.", "answer_key": "January", "max_score": 1, "score_step": 1,
+      "criteria": [{"id": "answer", "points": 1, "scoring_type": "binary", "description": "Names January."}]},
+    "fake_responses": [
+      {"criteria": [{"id": "answer", "points": 0}], "score": 0, "needs_review": false},
+      {"criteria": [{"id": "answer", "points": 1}], "score": 1, "needs_review": true}
+    ]
+  },
+  {
+    "answer_id": "synthetic-C-1", "paper_id": "C", "group_id": "C", "exam_version": "F25", "question_id": "1",
+    "student_text": "January", "policy": {},
+    "question": {"text": "Name the first month.", "answer_key": "January", "max_score": 1, "score_step": 1,
+      "criteria": [{"id": "answer", "points": 1, "scoring_type": "binary", "description": "Names January."}]},
+    "fake_responses": [
+      {"raw_content": "INVALID SYNTHETIC RESPONSE"},
+      {"criteria": [{"id": "answer", "points": 1}], "score": 1, "needs_review": false}
+    ]
+  }
+]
