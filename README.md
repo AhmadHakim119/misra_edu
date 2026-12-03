@@ -64,7 +64,7 @@ evaluation/admin tools use the current instructor workspace.
 - `misra_backend/` - FastAPI, SQLAlchemy, MariaDB/MySQL, OCR, Gemini grading,
   authentication, exports, background jobs, and evaluation
 - `misra-frontend/` - static HTML, CSS, and JavaScript instructor workspace
-- `database/schema.sql` - complete database schema for fresh installations
+- `database/schema.sql` - historical schema reference
 - `docs/` - public technical notes; private student-work reports are excluded
 
 Local `misra_ui/` and retired `misra-frontend/pages/` copies are ignored reference
@@ -147,24 +147,11 @@ GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX, REFERENCES
 FLUSH PRIVILEGES;
 ```
 
-For a fresh database, use **one** of the following methods. Do not run both
-against the same new database.
-
-### Option A - Import the complete SQL schema
-
-Run from the repository root:
+For a fresh database, create the schema from the SQLAlchemy models. Ensure
+`misra_backend/.env` points to the new empty database and run from the repository root:
 
 ```powershell
-Get-Content .\database\schema.sql | mysql -u root -p misra_edu
-```
-
-### Option B - Create tables from the SQLAlchemy models
-
-Ensure `misra_backend/.env` points to the new empty database, then run:
-
-```powershell
-Set-Location .\misra_backend
-python .\scripts\bootstrap_database.py --create
+python .\misra_backend\scripts\bootstrap_database.py --create
 ```
 
 Expected result:
@@ -172,6 +159,9 @@ Expected result:
 ```text
 Database connection successful. The current model schema is present.
 ```
+
+Use the same command without `--create` for a read-only schema check. The
+historical `database/schema.sql` omits tables required by the current app.
 
 ### Existing database upgrades
 
