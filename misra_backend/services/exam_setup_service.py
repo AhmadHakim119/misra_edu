@@ -24,6 +24,22 @@ def _wording_key(text):
     return ' '.join(text.split()).casefold()
 
 
+_LATIN_TOKEN = re.compile(r'[a-z0-9]+')
+
+
+def _leading_latin_stem(text):
+    """Compare only the Latin stem before an RTL/OCR run can obscure the duplicate."""
+    cut = next((index for index, char in enumerate(text) if ord(char) > 127), len(text))
+    return ' '.join(_LATIN_TOKEN.findall(text[:cut].casefold()))
+
+
+def _same_mixed_script_stem(left, right):
+    if not any(ord(char) > 127 for char in left + right):
+        return False
+    stem = _leading_latin_stem(left)
+    return bool(stem) and stem == _leading_latin_stem(right)
+
+
 def _remove_exact_repetition(text):
     """Remove only a verbatim duplicated whole stem, never infer missing content."""
     words = list(re.finditer(r'\S+', text))
@@ -34,10 +50,19 @@ def _remove_exact_repetition(text):
     return text
 
 
-def _merge_question_wording(existing, incoming, page_key, warnings):
+def _merge_question_wording(existing, incoming, page_key, warnings, *, incoming_role=None):
     text = _remove_exact_repetition(incoming['question_text'])
     old = existing['question_text']
     if _wording_key(old) == _wording_key(text):
+        return
+    # An answer key supplies the solution, not a second copy of the printed
+    # question. Appending its stem duplicated mixed-script reads (English,
+    # garbled Arabic, English again) when OCR lowered the similarity score.
+    if incoming_role == 'answer_key' and old.strip():
+        return
+    # Mixed-script OCR noise must not defeat duplicate detection. Keep one
+    # stem instead of concatenating the same Latin question twice.
+    if _same_mixed_script_stem(old, text):
         return
     if SequenceMatcher(None, _wording_key(old), _wording_key(text)).ratio() >= .8:
         # Keep both readings for review; concatenating them creates a false stem.
@@ -287,7 +312,7 @@ marking_guide, answer_key}] and warnings [strings]. Empty pages return no questi
             number = q['question_number'].strip().lower()
             if number in merged:
                 existing = merged[number]
-                _merge_question_wording(existing, q, page_key, warnings)
+                _merge_question_wording(existing, q, page_key, warnings, incoming_role=role)
                 for field in ('marking_guide', 'answer_key'):
                     if not q[field]:
                         continue
@@ -323,6 +348,8 @@ marking_guide, answer_key}] and warnings [strings]. Empty pages return no questi
         ExtractedQuestion.model_validate(q)
     payload['draft_questions'] = list(merged.values())
     payload['warnings'] = list(dict.fromkeys(warnings))[:50]
+    from services.grading_control import check_grading_active
+    check_grading_active(lock=True)
     job.payload = payload
     db.commit()
 
