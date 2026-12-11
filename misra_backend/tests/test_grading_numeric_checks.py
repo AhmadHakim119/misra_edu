@@ -16,6 +16,24 @@ class NumericChecksTests(unittest.TestCase):
         self.assertAlmostEqual(calc('20²+2(9.8)(2-5)')['value'],341.2)
         self.assertAlmostEqual(calc('20²+2(−9.8)(2-5)')['value'],458.8)
 
+    def test_arabic_indic_numbers_keep_their_literal_evidence(self):
+        from services.grading_policy_checks import _number
+
+        for literal, expected in [('٤ N', 4), ('− ٤٫٥ N', -4.5), ('۴', 4)]:
+            with self.subTest(literal=literal):
+                evidence = [{'id': 'segment', 'kind': 'ocr_segment', 'text': literal}]
+                quantity, = numeric_context(evidence)['standalone_quantities']
+                self.assertEqual(quantity['value'], expected)
+                start, end = quantity['text_span'].values()
+                self.assertEqual(quantity['literal_number'], literal[start:end])
+                self.assertEqual(evidence[0]['text'], literal)
+                self.assertEqual(_number({'ref': 'segment', 'quote': literal[start:end]}, {'segment': literal}), expected)
+        for text in ('N', '٤ ٥ N', '٤\nN', '٤٬٥ N', '٤: N'):
+            self.assertNotIn('standalone_quantities', numeric_context([{'id': 'x', 'kind': 'ocr_segment', 'text': text}]))
+        for text in ('١٤ N', '١٫٤ N', '١٬٤ N', '− ٤ N'):
+            self.assertIsNone(_number({'ref': 'x', 'quote': '٤'}, {'x': text}))
+        self.assertEqual(calc('٢ × ٤٫٥')['value'], 9)
+
     def test_domains_do_not_become_zero_or_consistent(self):
         for text in ['sqrt(-4)','3/0']:
             with self.subTest(text=text):
@@ -105,6 +123,13 @@ class NumericChecksTests(unittest.TestCase):
         self.assertEqual(safe['course_references']['mode'],'required')
         self.assertNotIn('numeric_checks',safe['student_evidence'][0])
         self.assertNotIn('score',safe['numeric_checks'])
+
+        package['student_evidence'][0]['text'] = '٤ N'
+        safe, _, _ = provider_grading_package(package)
+        quantity, = safe['numeric_checks']['standalone_quantities']
+        self.assertEqual((quantity['evidence_ref'], quantity['literal_number'], quantity['value'], quantity['literal_unit']),
+                         ('student:segment:1', '٤', 4, 'N'))
+        self.assertEqual(safe['student_evidence'][0]['text'], '٤ N')
 
 
 if __name__ == '__main__':

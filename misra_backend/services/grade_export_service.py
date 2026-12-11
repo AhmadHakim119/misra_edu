@@ -3,7 +3,7 @@ from __future__ import annotations
 import csv
 import io
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from decimal import Decimal
 
@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from models import Answer, Course, Exam, Question, Student, Submission
 from services.grading_scope_service import is_external_question, is_paper_question, scope_summary
+from services.scan_intake_service import grading_ownership_blocker
 
 
 FORMULA_PREFIXES = ("=", "+", "-", "@")
@@ -95,10 +96,11 @@ def build_grade_export(exam_id: str, institution_id: str, db: Session) -> GradeE
             answer.needs_review or answer.review_status == "pending"
             for answer in submission_answers.values() if answer.question_id in paper_ids
         )
-        score = sum(score or 0 for score in scores) if complete else None
+        score = float(sum(Decimal(str(score)) for score in scores)) if complete else None
         student_number = student.student_number if student else submission.extracted_student_number
         student_name = student.full_name if student else submission.extracted_student_name
         email = student.email if student else None
+        ownership_blocker = grading_ownership_blocker(db, submission)
         rows.append(
             {
                 "submission_id": submission.id,
@@ -111,7 +113,8 @@ def build_grade_export(exam_id: str, institution_id: str, db: Session) -> GradeE
                 "graded_questions": graded_count,
                 "question_count": len(questions),
                 "needs_review": needs_review,
-                "ready_for_lms": complete and not needs_review,
+                "ownership_blocker": ownership_blocker,
+                "ready_for_lms": complete and not needs_review and not ownership_blocker,
                 "submission_status": submission.status,
             }
         )
@@ -145,12 +148,11 @@ def build_csv(export: GradeExport, profile: str, identifier: str) -> tuple[bytes
     omitted = 0
     if profile == "blackboard":
         writer.writerow(["Username", _safe_text(_grade_column_title(export))])
-        for row in export.rows:
-            username = row["email"] if identifier == "email" else row["student_number"]
-            if not username or not row["ready_for_lms"]:
+        for row in build_export_preflight(export, identifier)["rows"]:
+            if not row["ready"]:
                 omitted += 1
                 continue
-            writer.writerow([_safe_text(username), row["score"]])
+            writer.writerow([_safe_text(row["username"]), row["score"]])
     else:
         writer.writerow(
             [
@@ -185,25 +187,9 @@ def build_csv(export: GradeExport, profile: str, identifier: str) -> tuple[bytes
 
 
 def blackboard_omission_reasons(export: GradeExport, identifier: str) -> dict[str, int]:
-    """Explain why rows cannot be safely imported into Blackboard.
-
-    Blackboard matches grades to its roster by Username. A student name is not
-    a safe substitute, so missing identifiers remain an explicit blocker.
-    """
-    reasons = {
-        "missing_identifier": 0,
-        "incomplete_grading": 0,
-        "needs_review": 0,
-    }
-    for row in export.rows:
-        username = row["email"] if identifier == "email" else row["student_number"]
-        if not username:
-            reasons["missing_identifier"] += 1
-        if row["graded_questions"] != row["question_count"]:
-            reasons["incomplete_grading"] += 1
-        if row["needs_review"]:
-            reasons["needs_review"] += 1
-    return reasons
+    """Report the same blockers used by Blackboard CSV generation."""
+    return {key: count for key, count in build_export_preflight(export, identifier)["counts"].items()
+            if key not in {"ready", "missing_name"}}
 
 
 def build_export_preflight(export: GradeExport, identifier: str) -> dict:
@@ -212,25 +198,35 @@ def build_export_preflight(export: GradeExport, identifier: str) -> dict:
         "ready": 0,
         "missing_name": 0,
         "missing_identifier": 0,
+        "duplicate_identifier": 0,
         "incomplete_grading": 0,
         "needs_review": 0,
+        "ownership_unverified": 0,
     }
-    for row in export.rows:
-        username = row["email"] if identifier == "email" else row["student_number"]
+    field = "email" if identifier == "email" else "student_number"
+    identifiers = [(row[field] or "").strip().casefold() for row in export.rows]
+    occurrences = Counter(value for value in identifiers if value)
+    for row, normalized_username in zip(export.rows, identifiers, strict=True):
         issues = []
         if not row["student_name"]:
             issues.append({"code": "missing_name", "message": "Student name is missing", "blocking": False})
             counts["missing_name"] += 1
-        if not username:
+        if not normalized_username:
             label = "Blackboard email" if identifier == "email" else "Blackboard username / student number"
             issues.append({"code": "missing_identifier", "message": f"{label} is missing", "blocking": True})
             counts["missing_identifier"] += 1
-        if row["graded_questions"] != row["question_count"]:
+        elif occurrences[normalized_username] > 1:
+            issues.append({"code": "duplicate_identifier", "message": "Multiple papers use this Blackboard username. Check the roster match.", "blocking": True})
+            counts["duplicate_identifier"] += 1
+        if not row["question_count"] or row["graded_questions"] != row["question_count"]:
             issues.append({"code": "incomplete_grading", "message": "Grading is incomplete", "blocking": True})
             counts["incomplete_grading"] += 1
         if row["needs_review"]:
             issues.append({"code": "needs_review", "message": "Instructor review is pending", "blocking": True})
             counts["needs_review"] += 1
+        if row["ownership_blocker"]:
+            issues.append({"code": "ownership_unverified", "message": row["ownership_blocker"], "blocking": True})
+            counts["ownership_unverified"] += 1
         ready = not any(issue["blocking"] for issue in issues)
         if ready:
             counts["ready"] += 1
@@ -238,7 +234,7 @@ def build_export_preflight(export: GradeExport, identifier: str) -> dict:
             {
                 "submission_id": row["submission_id"],
                 "student_name": row["student_name"],
-                "username": username,
+                "username": row[field],
                 "score": row["score"],
                 "max_score": row["max_score"],
                 "ready": ready,

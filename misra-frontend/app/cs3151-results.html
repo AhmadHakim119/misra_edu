@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <meta name="referrer" content="no-referrer">
+  <title>CS3151 evaluation results · MISRA</title>
+  <link rel="icon" href="../assets/logo.png">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&display=swap">
+  <link rel="stylesheet" href="ledger.css">
+  <link rel="stylesheet" href="app.css">
+  <link rel="stylesheet" href="cs3151-results.css">
+  <script src="../js/app.js" defer></script>
+</head>
+<body>
+  <header class="study-bar">
+    <a class="brand" href="index.html" aria-label="MISRA workspace">
+      <img class="logo-light" src="../assets/logo.png" alt="">
+      <img class="logo-dark" src="../assets/logo-white.png" alt="">
+    </a>
+    <nav class="study-nav" aria-label="Evaluation">
+      <a href="evaluation.html">Evaluation</a>
+      <span aria-current="page">CS3151 results</span>
+    </nav>
+  </header>
+
+  <main class="page-main study-results">
+    <header class="page-heading">
+      <div>
+        <h1>CS3151 Quiz 3 results</h1>
+        <p>20 scanned papers · 100 pages · 60 scheduled question results</p>
+      </div>
+    </header>
+
+    <section class="native-panel study-outcome" aria-labelledby="study-outcome-title">
+      <h2 id="study-outcome-title">MISRA v2 stopped before grading</h2>
+      <p>It matched 98 of 100 pages to the blank template, but all 20 papers needed extraction review. V2 produced no grades for this cohort.</p>
+    </section>
+
+    <div class="study-comparison">
+      <section aria-labelledby="proposal-title">
+        <header class="section-heading">
+          <h2 id="proposal-title">Archived proposals</h2>
+        </header>
+        <table class="data-table study-table">
+          <thead>
+            <tr>
+              <th scope="col">Grading method</th>
+              <th scope="col">Run 1</th>
+              <th scope="col">Run 2</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th scope="row">Codex baseline</th>
+              <td>51 / 60</td>
+              <td>57 / 60</td>
+            </tr>
+            <tr>
+              <th scope="row">MISRA v1 unattended</th>
+              <td>18 / 60</td>
+              <td>18 / 60</td>
+            </tr>
+          </tbody>
+        </table>
+        <p class="study-note"><strong>Grading accuracy is unknown.</strong> These are counts of returned proposals. Instructor marks are still sealed.</p>
+      </section>
+
+      <section aria-labelledby="flags-title">
+        <header class="section-heading">
+          <h2 id="flags-title">Why v2 needed review</h2>
+        </header>
+        <dl class="study-flags">
+          <div><dt>Ink outside an answer region</dt><dd>20 / 20</dd></div>
+          <div><dt>At least one apparently empty Q1 cell</dt><dd>9 / 20</dd></div>
+          <div><dt>Ambiguous alignment and missing match</dt><dd>1 / 20</dd></div>
+        </dl>
+        <p class="study-note">The flags can overlap. A student may circle a Q1 choice or continue an answer outside its box. Scan noise can also trigger the ink flag. A human has yet to classify those cases.</p>
+      </section>
+    </div>
+
+    <details class="native-panel study-method">
+      <summary>How the comparison was run</summary>
+      <ul>
+        <li>Paper 001 was used to develop and check the workflow. The comparison used papers 002–021 and three main questions per paper.</li>
+        <li>Codex used <code>gpt-6.2-sol</code> in two independent blind runs with the fixed quiz, answer key, scoring guide and masked evidence. Three papers timed out in run 1 and one response failed validation in run 2.</li>
+        <li>In each MISRA v1 run, six papers failed OCR validation and seven stopped at answer mapping or coverage. Three of the seven papers that reached grading each lost one proposal during grade validation.</li>
+        <li>Codex returned marks in both runs for 48 question slots and agreed on 44 of those marks. The two MISRA v1 runs agreed on all 18 marks they both returned. These figures measure repeatability. Teacher agreement remains unmeasured.</li>
+        <li>V2 checked page alignment and answer regions locally. Its 12-paper human mapping audit is still pending.</li>
+      </ul>
+    </details>
+  </main>
+</body>
+</html>

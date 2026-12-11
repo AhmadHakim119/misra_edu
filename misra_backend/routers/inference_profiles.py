@@ -3,7 +3,7 @@ from fastapi import APIRouter, Depends
 from typing import Literal
 from services.auth_dependencies import require_instructor
 from services.free_model_gateway import paid_fallback_enabled
-from services.inference_profiles import FULL_LOCAL_PROFILE, LOCAL_PROFILES, active_profile, local_profile, profile_scope
+from services.inference_profiles import FULL_LOCAL_PROFILE, LOCAL_PROFILES, active_profile, local_hardware_settings, local_profile, profile_scope
 from services.inference_service import configuration, verification_enabled, _ollama_json
 
 router = APIRouter(prefix='/api/inference-profiles', tags=['inference'], dependencies=[Depends(require_instructor)])
@@ -15,12 +15,13 @@ def profiles():
     with profile_scope(None):
         configured = {task: configuration(task) for task in ('ocr', 'setup', 'grading', 'verification')}
         configured_verifier = verification_enabled()
+        configured_paid_fallback = paid_fallback_enabled()
     return {'selected_profile': selected['id'] if selected else 'configured', 'profiles': [
         {'id': FULL_LOCAL_PROFILE, 'label': 'Fully local Qwen', 'tasks': local_profile(FULL_LOCAL_PROFILE)['tasks'],
          'verification_enabled': True, 'text_only_grading': False},
         {'id': 'configured', 'label': 'Server configuration', 'tasks': configured,
          'verification_enabled': configured_verifier, 'text_only_grading': False,
-         'paid_fallback_enabled': paid_fallback_enabled()},
+         'paid_fallback_enabled': configured_paid_fallback},
     ]}
 
 
@@ -31,6 +32,11 @@ def local_status(profile_id: Literal['local_qwen_gemini_v1', 'local_qwen_vision_
     models = list(dict.fromkeys(task['model'] for task in local_profile(selected)['tasks'].values()
                                 if task['provider'] == 'local'))
     model = LOCAL_PROFILES[selected]
+    try:
+        local_hardware_settings()
+    except ValueError as error:
+        return {'available': False, 'model': model, 'models': models, 'inference_started': False,
+                'message': str(error)}
     try:
         payload = _ollama_json('/api/tags')
         installed = {item.get('name') for item in payload.get('models', []) if isinstance(item, dict)}

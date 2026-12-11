@@ -7,11 +7,14 @@ import ast
 import math
 import re
 
-VERSION = 'literal_arithmetic_v1'
+VERSION = 'literal_arithmetic_v2'
 MAX_EXPRESSION = 200
 MAX_VALUE = 1_000_000_000
 MAX_CHECKS = 32
 _TOKEN = re.compile(r'sqrt|(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d{1,3})?|\*\*|[()+*/^\-]')
+_NUMERIC_GLYPHS = str.maketrans('٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹٫−', '01234567890123456789.-')
+_QUANTITY = re.compile(r'\s*(?P<number>[+\-−]?[^\S\n]*[0-9٠-٩۰-۹]+(?:[.٫][0-9٠-٩۰-۹]+)?)'
+                       r'(?:[^\S\n]*(?P<unit>[a-zA-Zµμ°%][a-zA-Zµμ°%²³/·]{0,15}))?\s*')
 
 
 def evaluate_numeric_expression(expression):
@@ -20,7 +23,7 @@ def evaluate_numeric_expression(expression):
         return {'status':'unsupported'}
     if len(expression) > MAX_EXPRESSION:
         return {'status':'limit_exceeded'}
-    text = expression.strip().replace('−','-').replace('×','*').replace('÷','/')
+    text = expression.strip().translate(_NUMERIC_GLYPHS).replace('×','*').replace('÷','/')
     text = text.replace('²','^2').replace('³','^3')
     text = re.sub(r'\s*m/s\s*$', '', text)
     tokens, offset = [], 0
@@ -87,7 +90,7 @@ def numeric_context(evidence):
     Spans refer to unchanged evidence text (end exclusive). Bounded coverage is
     explicit. There is deliberately no score, correctness or tolerance field.
     """
-    checks, limited = [], False
+    checks, quantities, limited = [], [], False
     segments = [item for item in evidence if item.get('kind') == 'ocr_segment']
     if not segments:
         segments = [item for item in evidence if item.get('kind') == 'combined_ocr']
@@ -97,6 +100,16 @@ def numeric_context(evidence):
         original = item.get('text') or ''
         if not isinstance(original,str):
             continue
+        quantity = _QUANTITY.fullmatch(original) if len(original) <= 96 and '\n' not in original else None
+        if quantity:
+            literal = quantity['number']
+            normalized = literal.translate(_NUMERIC_GLYPHS)
+            if literal != normalized:
+                parsed = evaluate_numeric_expression(normalized)
+                if parsed['status'] == 'computed':
+                    start, end = quantity.span('number')
+                    quantities.append({'evidence_ref': item['id'], 'text_span': {'start': start, 'end': end},
+                                       'literal_number': literal, 'value': parsed['value'], 'literal_unit': quantity['unit']})
         if len(original) > 20000:
             limited = True
         for match in re.finditer(r'=(?!=)([^=;\n]*)',original[:20000]):
@@ -120,5 +133,8 @@ def numeric_context(evidence):
             checks.append({'evidence_ref':item['id'],'text_span':{'start':start,'end':end},
                            'literal_expression':expression[:MAX_EXPRESSION],
                            **evaluate_numeric_expression(expression)})
-    return {'version':VERSION,'authority':'Literal arithmetic only; no source confirmation or grading authority',
-            'coverage_limited':limited,'checks':checks}
+    result = {'version':VERSION,'authority':'Literal arithmetic only; no source confirmation or grading authority',
+              'coverage_limited':limited,'checks':checks}
+    if quantities:
+        result['standalone_quantities'] = quantities
+    return result

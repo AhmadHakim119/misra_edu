@@ -268,5 +268,42 @@ class FreeModelGatewayTests(unittest.TestCase):
             with patch("services.free_model_gateway._read_json",side_effect=[self.catalog(),self.response()]):
                 self.assertEqual(complete_free("hello",model=self.model,api_key="key").text,'{"score":2}')
 
+    def test_openrouter_gemini_sends_vision_with_its_own_price_cap(self):
+        from services.free_model_gateway import DEFAULT_OPENROUTER_MODEL, complete_openrouter
+        model = DEFAULT_OPENROUTER_MODEL
+        catalog = self.catalog(id=model, pricing={'prompt': '0.00000025', 'completion': '0.0000015',
+            'image': '0.00000025', 'internal_reasoning': '0.0000015', 'audio': '0.0000005', 'web_search': '0.014'})
+        with patch.dict('os.environ', {'OPENROUTER_API_KEY': 'synthetic-key'}), \
+                patch('services.free_model_gateway.urllib.request.urlopen', side_effect=[
+                    self.http_response(catalog), self.http_response(self.response(model=model, usage={'cost': .0002})),
+                ]) as send:
+            result = complete_openrouter(['Read this page', Image.new('RGB', (2, 2))], model=model)
+        body = json.loads(send.call_args.args[0].data)
+        self.assertEqual(body['model'], model)
+        self.assertEqual(body['messages'][0]['content'][1]['type'], 'image_url')
+        self.assertEqual(body['provider']['max_price']['completion'], 1.60)
+        self.assertEqual(result.metadata['provider'], 'openrouter_paid')
+
+    def test_paid_openrouter_respects_pause_after_catalog_read(self):
+        from services.free_model_gateway import DEFAULT_OPENROUTER_MODEL, complete_openrouter
+        from services.grading_control import GradingStopped, grading_checkpoint
+
+        model = DEFAULT_OPENROUTER_MODEL
+        catalog = self.catalog(id=model)['data'][0]
+        def paused(**kwargs):
+            raise GradingStopped()
+
+        checkpoint = grading_checkpoint.set(paused)
+        try:
+            with patch.dict('os.environ', {'OPENROUTER_API_KEY': 'synthetic-key'}), \
+                    patch('services.free_model_gateway._catalog', return_value={model: catalog}) as lookup, \
+                    patch('services.free_model_gateway._send_completion') as send:
+                with self.assertRaises(GradingStopped):
+                    complete_openrouter('Read synthetic evidence', model=model)
+                lookup.assert_called_once()
+                send.assert_not_called()
+        finally:
+            grading_checkpoint.reset(checkpoint)
+
 
 if __name__ == "__main__": unittest.main()

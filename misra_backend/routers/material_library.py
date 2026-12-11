@@ -4,7 +4,7 @@ from database import get_db
 from models import CourseMaterial, MaterialVersion, ProcessingJob
 from services.auth_dependencies import require_instructor
 from services import material_library_service as library
-from services.job_queue_service import dispatch_processing_job, ACTIVE_JOB_STATUSES, job_to_dict
+from services.job_queue_service import dispatch_processing_job, ACTIVE_JOB_STATUSES, job_to_dict, new_processing_job
 from schemas.material_library import ChapterIndexRequest
 from routers.course_materials import owned_course, owned_exam, owned_material, owned_version, public_material, finish, store_pdf, ready
 
@@ -69,7 +69,7 @@ def read_scanned_pages(material_id:str,version_id:str,db:Session=Depends(get_db)
     if current and current.status in ACTIVE_JOB_STATUSES:return job_to_dict(current)
     if version.status!='draft' or version.media_type!='application/pdf':
         raise HTTPException(409,'Only a draft PDF can be read again. Approved source content is immutable.')
-    job=ProcessingJob(institution_id=user.institution_id,requested_by=user.id,job_type='material_ingestion',status='queued',max_attempts=3,
+    job=new_processing_job(institution_id=user.institution_id,requested_by=user.id,job_type='material_ingestion',status='queued',max_attempts=3,
         progress_total=version.page_count,progress_message='Waiting to read scanned source pages',
         payload={'material_version_id':version.id,'material_id':material.id,'course_id':material.course_id,'ocr_scans':True})
     db.add(job);db.flush();version.processing_job_id=job.id;version.ingestion_status='queued'

@@ -17,7 +17,7 @@
     if (job.status === 'queued') return 'Queued';
     if (job.status === 'retrying') return 'Waiting to retry';
     if (active.has(job.status)) return 'Processing…';
-    if (job.status === 'completed') return job.incomplete_comparison_count ? 'Grading finished with incomplete comparisons' : 'Completed';
+    if (job.status === 'completed') return job.manual_marking_count ? 'AI grading left answers ungraded' : job.incomplete_comparison_count ? 'Grading finished with incomplete comparisons' : 'Completed';
     if (job.status === 'failed') return job.operation==='locate_answers'?'Answer location couldn’t finish':job.job_type === 'grade_submission' ? 'Grading couldn’t finish' : job.job_type?.startsWith('ocr') ? 'Extraction couldn’t finish' : 'Processing couldn’t finish';
     return 'Status unavailable';
   }

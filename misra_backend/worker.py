@@ -8,6 +8,7 @@ Run this in a separate terminal from Uvicorn.
 from __future__ import annotations
 
 import argparse
+import logging
 import sys
 
 from dotenv import load_dotenv
@@ -21,10 +22,28 @@ from services.audit_service import purge_expired_audit_logs
 from services.job_recovery_service import recover_orphaned_jobs
 
 
-class WindowsSimpleWorker(SimpleWorker):
+class RecoveryMaintenance:
+    def run_maintenance_tasks(self):
+        try:
+            with SessionLocal() as db:
+                recover_orphaned_jobs(db)
+        except Exception:
+            logging.getLogger(__name__).exception('Periodic job recovery could not complete.')
+        super().run_maintenance_tasks()
+
+
+class WindowsSimpleWorker(RecoveryMaintenance, SimpleWorker):
     """RQ's documented Windows worker with a non-signal timeout mechanism."""
 
     death_penalty_class = TimerDeathPenalty
+
+
+class MisraSpawnWorker(RecoveryMaintenance, SpawnWorker):
+    pass
+
+
+class MisraForkWorker(RecoveryMaintenance, Worker):
+    pass
 
 
 def select_worker_class(platform: str | None = None):
@@ -32,8 +51,8 @@ def select_worker_class(platform: str | None = None):
     if platform == "win32":
         return WindowsSimpleWorker
     if platform == "darwin":
-        return SpawnWorker
-    return Worker
+        return MisraSpawnWorker
+    return MisraForkWorker
 
 
 def main() -> int:
@@ -47,12 +66,13 @@ def main() -> int:
         # A pending control request has no useful work to preserve after its RQ
         # delivery vanished during a worker restart. Reconcile it immediately;
         # ordinary interrupted jobs still follow their retry-safe orphan policy.
-        recovery = recover_orphaned_jobs(db, reconcile_control_requests=True)
+        recovery = recover_orphaned_jobs(db)
         removed_logs = purge_expired_audit_logs(db)
     print(
         "Job recovery: "
         f"checked={recovery['checked']} requeued={recovery['requeued']} "
         f"failed={recovery['failed_at_limit']} dispatch_failed={recovery['dispatch_failed']} "
+        f"controls_settled={recovery['controls_settled']} manual_review={recovery['manual_review']} "
         f"retained_logs_removed={removed_logs}"
     )
     if args.recover_only:
@@ -68,6 +88,8 @@ def main() -> int:
         queues,
         connection=connection,
         serializer=JSONSerializer,
+        maintenance_interval=45,
+        worker_ttl=60,
     )
     worker.work(with_scheduler=True, burst=args.burst)
     return 0

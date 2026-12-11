@@ -199,7 +199,7 @@ def provider_grading_package(package):
     safe_package["course_references"] = safe_sources
     from services.grading_numeric_checks import numeric_context
     arithmetic = numeric_context(evidence)
-    if arithmetic['checks']:
+    if arithmetic['checks'] or arithmetic.get('standalone_quantities'):
         safe_package['numeric_checks'] = arithmetic
     reference_aliases = {provider_key_id: local_key_id} if provider_key_id else {}
     reference_aliases.update(source_aliases)

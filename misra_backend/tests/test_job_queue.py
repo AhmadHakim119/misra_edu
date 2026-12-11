@@ -29,7 +29,7 @@ from models import (  # noqa: E402
 from routers.jobs import _owned_job, list_workspace_jobs, stop_job  # noqa: E402
 from routers.grading import continue_grading  # noqa: E402
 from schemas.grading_input import ContinueGradeRequest  # noqa: E402
-from services.inference_profiles import FULL_LOCAL_PROFILE, local_profile, profile_scope  # noqa: E402
+from services.inference_profiles import FULL_LOCAL_PROFILE, capture_job_profile, local_profile, profile_scope  # noqa: E402
 from services.job_execution_service import _grade_submission, execute_processing_job  # noqa: E402
 from services.job_queue_service import dispatch_processing_job, job_to_dict, retry_processing_job  # noqa: E402
 from services.job_recovery_service import recover_orphaned_jobs  # noqa: E402
@@ -120,7 +120,7 @@ class ProcessingJobTests(unittest.TestCase):
             "status": "queued",
             "progress_total": 2,
             "max_attempts": 2,
-            "payload": {},
+            "payload": {"_inference_profile": capture_job_profile()},
         }
         values.update(overrides)
         job = ProcessingJob(**values)
@@ -404,8 +404,42 @@ class ProcessingJobTests(unittest.TestCase):
         self.assertIsNotNone(self.db.get(GradingRun, primary.id))
         self.assertEqual(float(self.db.get(Answer, answer.id).teacher_override_score), .75)
 
+    def test_local_capacity_leaves_one_answer_ungraded_and_keeps_grading_the_paper(self):
+        from services.inference_service import LocalInferenceCapacityError
+
+        for number in range(1, 4):
+            question = Question(id=f'capacity-q{number}', exam_id=self.exam.id, institution_id=self.institution.id,
+                                question_number=str(number), max_score=2, order_index=number, rubric_json={})
+            answer = Answer(id=f'capacity-a{number}', question_id=question.id, submission_id=self.submission.id,
+                            institution_id=self.institution.id, raw_ocr_text='Synthetic work')
+            self.db.add_all([question, answer])
+        self.db.flush()
+        self.db.get(Answer, 'capacity-a1').teacher_override_score = 1.5
+        self.db.commit()
+        job = self._job(job_type='grade_submission', payload={
+            'mode': 'auto', 'continued_with_current_profile': True, 'completed_answer_ids': ['capacity-a1']})
+
+        def grade(answer_id, db, **kwargs):
+            if answer_id == 'capacity-a2':
+                raise LocalInferenceCapacityError('Synthetic limit')
+            db.get(Answer, answer_id).score = 2
+            db.commit()
+
+        with patch('services.job_execution_service.process_grading_with_policy', side_effect=grade) as assess:
+            _grade_submission(job, self.db)
+            self.assertEqual([call.args[0] for call in assess.call_args_list], ['capacity-a2', 'capacity-a3'])
+            assess.reset_mock()
+            _grade_submission(job, self.db)
+            assess.assert_not_called()
+        self.assertEqual(job.payload['completed_answer_ids'], ['capacity-a1', 'capacity-a3'])
+        self.assertEqual(job_to_dict(job)['manual_marking_count'], 1)
+        self.assertIsNone(self.db.get(Answer, 'capacity-a2').score)
+        self.assertEqual(self.db.get(Answer, 'capacity-a1').teacher_override_score, 1.5)
+        self.assertEqual(self.submission.status, 'needs_review')
+
     def test_orphan_recovery_requeues_missing_redis_job_once(self):
         job = self._job(
+            job_type='grade_submission',
             status="processing",
             attempt_count=1,
             rq_job_id="missing-rq-job",
@@ -467,27 +501,27 @@ class ProcessingJobTests(unittest.TestCase):
         self.assertEqual(summary["requeued"], 0)
         dispatch.assert_not_called()
 
-    def test_refresh_reconciles_recent_pause_when_rq_job_is_missing(self):
+    def test_recovery_reconciles_expired_pause_when_rq_job_is_missing(self):
         job = self._job(status="processing", rq_job_id="restarted-worker-job",
                         payload={"activity_control": "pause"})
         with patch("services.job_recovery_service.redis_connection") as redis:
             summary = recover_orphaned_jobs(
-                self.db, reconcile_control_requests=True,
+                self.db, now=datetime.now() + timedelta(hours=2), stale_after_seconds=90,
                 inspector=lambda _job, _connection: {"status": "missing"},
             )
         self.db.refresh(job)
         self.assertEqual(job.status, "failed")
         self.assertEqual(job_to_dict(job)["status"], "paused")
         self.assertEqual(summary["checked"], 1)
-        self.assertEqual(summary["failed_at_limit"], 1)
+        self.assertEqual(summary["controls_settled"], 1)
 
     def test_refresh_keeps_recent_pause_while_rq_job_is_still_running(self):
         job = self._job(status="processing", rq_job_id="live-worker-job",
                         payload={"activity_control": "pause"})
-        now = datetime.now()
+        now = datetime.now() + timedelta(hours=2)
         with patch("services.job_recovery_service.redis_connection") as redis:
             summary = recover_orphaned_jobs(
-                self.db, reconcile_control_requests=True, now=now,
+                self.db, now=now,
                 inspector=lambda _job, _connection: {"status": "started", "last_heartbeat": now},
             )
         self.db.refresh(job)
@@ -500,14 +534,14 @@ class ProcessingJobTests(unittest.TestCase):
         self.db.query(ProcessingJob).filter_by(id=job.id).update({ProcessingJob.updated_at: datetime.now()-timedelta(hours=2)})
         self.db.commit()
         with patch('services.job_recovery_service.dispatch_processing_job', side_effect=lambda job, db: job):
-            summary = recover_orphaned_jobs(self.db, stale_after_seconds=60,
+            summary = recover_orphaned_jobs(self.db, now=datetime.now(), stale_after_seconds=60,
                 inspector=lambda job, connection: {'status': 'finished'})
         self.assertEqual(summary['reconciled_completed'], 0)
         self.db.refresh(job)
         self.assertEqual(job.status, 'retrying')
 
     def test_orphan_recovery_reports_queue_dispatch_failure(self):
-        job = self._job(status="processing", attempt_count=1, rq_job_id="missing-rq-job")
+        job = self._job(job_type='grade_submission', status="processing", attempt_count=1, rq_job_id="missing-rq-job")
         now = datetime.now()
         self.db.query(ProcessingJob).filter(ProcessingJob.id == job.id).update(
             {ProcessingJob.updated_at: now - timedelta(hours=2)},
@@ -541,7 +575,7 @@ class ProcessingJobTests(unittest.TestCase):
         self.assertEqual(job.status, "failed")
 
     def test_orphan_recovery_fails_exhausted_job_without_requeue(self):
-        job = self._job(status="processing", attempt_count=2, max_attempts=2)
+        job = self._job(job_type='grade_submission', status="processing", attempt_count=2, max_attempts=2)
         now = datetime.now()
         self.db.query(ProcessingJob).filter(ProcessingJob.id == job.id).update(
             {ProcessingJob.updated_at: now - timedelta(hours=2)},
@@ -647,6 +681,19 @@ class ProcessingJobTests(unittest.TestCase):
         self.assertEqual(job.progress_current, 2)
         self.assertEqual(set(job.payload["completed_answer_ids"]), {answer.id for answer in answers})
 
+    def test_explicit_continuation_can_restart_remaining_work_after_cancellation(self):
+        source = self._job(job_type='grade_submission', status='failed',
+                           payload={'activity_control': 'cancel', 'mode': 'auto', 'manual_marking_answer_ids': ['unfinished']})
+        report = {'questions': [{'answer': {'id': 'saved', 'score': 0}}, {'answer': {'id': 'unfinished'}}]}
+        with patch('routers.grading._require_verified_mapping', return_value=report), \
+                patch('services.job_queue_service.dispatch_processing_job', side_effect=lambda job, db: job) as dispatch:
+            result = continue_grading(self.submission.id, ContinueGradeRequest(from_job_id=source.id), self.db, self.user)
+        self.assertEqual(result['job']['id'], source.id)
+        self.assertEqual(source.payload['completed_answer_ids'], ['saved'])
+        self.assertNotIn('manual_marking_answer_ids', source.payload)
+        self.assertEqual(self.db.query(ProcessingJob).count(), 1)
+        dispatch.assert_called_once()
+
     def test_continue_grading_uses_new_profile_and_keeps_saved_work(self):
         self.submission.status = 'extracted'
         for number in (1, 2):
@@ -672,7 +719,7 @@ class ProcessingJobTests(unittest.TestCase):
         self.db.commit()
         request = ContinueGradeRequest(from_job_id=source.id)
 
-        with patch('services.job_queue_service.dispatch_processing_job') as dispatch, profile_scope(new_profile):
+        with patch('services.job_queue_service.dispatch_processing_job', side_effect=lambda job, db: job) as dispatch, profile_scope(new_profile):
             with self.assertRaises(HTTPException) as unauthorized:
                 continue_grading(self.submission.id, request, self.db, self.other_user)
             self.assertEqual(unauthorized.exception.status_code, 404)
@@ -690,11 +737,11 @@ class ProcessingJobTests(unittest.TestCase):
         with profile_scope(old_profile), self.assertRaises(HTTPException) as changed:
             continue_grading(self.submission.id, request, self.db, self.user)
         self.assertEqual(changed.exception.status_code, 409)
-        self.assertNotEqual(job_id, source.id)
-        self.assertEqual(source.payload, {'mode': 'auto', '_inference_profile': old_profile, 'grading_stop_requested': True})
+        self.assertEqual(job_id, source.id)
+        self.assertEqual(self.db.query(ProcessingJob).count(), 1)
         job = self.db.get(ProcessingJob, job_id)
         self.assertEqual(job.payload, {'mode': 'auto', '_inference_profile': new_profile,
-                                     'completed_answer_ids': ['a1'], 'continued_from_job_id': source.id})
+                                     'completed_answer_ids': ['a1'], 'continued_with_current_profile': True})
 
         def save_proposal(answer_id, db, **kwargs):
             db.get(Answer, answer_id).score = 1

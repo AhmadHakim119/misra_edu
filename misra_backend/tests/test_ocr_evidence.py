@@ -1,4 +1,5 @@
 import json
+import io
 import os
 import tempfile
 import unittest
@@ -9,6 +10,8 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from pydantic import ValidationError
+from PIL import Image, ImageDraw
+import numpy as np
 
 os.environ.setdefault("GEMINI_API_KEY", "test-key-not-used")
 
@@ -18,13 +21,316 @@ from models import Answer, AnswerSource, Question, Submission
 from services.ocr_service import (
     OCRPageResult, OCRSegment, _is_cover_mark, _question_for_segment,
     _normalize_question_number, _visual_mapping_second_pass,
-    assert_reprocessing_allowed, extract_page, process_submission,
+    assert_reprocessing_allowed, extract_page, extract_template_page, process_submission,
 )
 from services.whole_paper_mapping_service import reconcile_paper
 from services.extraction_review_service import build_extraction_review
 
 
 class OcrEvidenceTests(unittest.TestCase):
+    def test_template_ocr_retries_capped_crop_without_printed_ruling(self):
+        from services.inference_profiles import FULL_LOCAL_PROFILE, local_profile, profile_scope
+        from services.inference_service import LocalInferenceCapacityError
+        from services.template_alignment_service import AlignedPage
+
+        blank = np.full((40, 50, 3), 255, dtype=np.uint8)
+        blank[12, 10:40] = 0
+        scan = blank.copy()
+        scan[14:18, 20] = 0
+        page = AlignedPage(0, 0, scan, np.eye(3), scan.shape[:2], [
+            {'question_number': '3', 'pixels': [10, 10, 40, 30]},
+        ], blank)
+
+        def read(**request):
+            prompt, image = request['contents']
+            if 'diagram labels' not in prompt:
+                raise LocalInferenceCapacityError('Test limit')
+            pixels = np.asarray(image)
+            self.assertTrue(np.all(pixels[2] == 255))
+            self.assertTrue(np.all(pixels[4:8, 10] == 0))
+            return 'state 1'
+
+        with profile_scope(local_profile(FULL_LOCAL_PROFILE)), patch('services.ocr_service.generate', side_effect=read):
+            result = extract_template_page(page, [{'number': '3'}])
+        segment, = result.segments
+        self.assertEqual((segment.text, segment.legibility), ('state 1', 'partial'))
+        self.assertEqual(segment.bounding_box, result.answer_regions[0].bounding_box)
+        self.assertTrue(result.coverage_reported_complete)
+
+    def test_verified_marked_choice_requires_ink_at_model_selection(self):
+        from services.inference_profiles import FULL_LOCAL_PROFILE, local_profile, profile_scope
+        from services.template_alignment_service import AlignedPage
+
+        scan = np.full((100, 100, 3), 255, dtype=np.uint8)
+        page = AlignedPage(0, 0, scan, np.eye(3), scan.shape[:2], [{
+            'question_number': '1', 'pixels': [80, 10, 90, 75], 'blank': True,
+            'choice_rows': [{'number': 1, 'ink': [1, 0, 35, 2], 'pixels': [10, 10, 30, 40]},
+                            {'number': 2, 'ink': [0, 20, 15, 0], 'pixels': [10, 50, 30, 80]}],
+        }])
+        with profile_scope(local_profile(FULL_LOCAL_PROFILE)), patch('services.ocr_service.generate',
+                return_value='A') as read:
+            result = extract_template_page(page, [{'number': '1'}])
+        self.assertEqual([segment.text for segment in result.segments], ['1. C'])
+        self.assertEqual([region.segment_indices for region in result.answer_regions], [[0], []])
+        self.assertFalse(result.coverage_reported_complete)
+        self.assertAlmostEqual(result.segments[0].bounding_box.x, .1)
+        read.assert_called_once()
+
+    def test_local_template_reads_each_box_independently(self):
+        from services.inference_profiles import FULL_LOCAL_PROFILE, local_profile, profile_scope
+        from services.template_alignment_service import AlignedPage
+
+        page = AlignedPage(0, 0, np.full((100, 100, 3), 255, dtype=np.uint8), np.eye(3), (100, 100), [
+            {'question_number': '1', 'pixels': [10, 10, 90, 25]},
+            {'question_number': '2', 'pixels': [10, 50, 90, 70]},
+        ])
+        with profile_scope(local_profile(FULL_LOCAL_PROFILE)), patch('services.ocr_service.generate',
+                side_effect=['B', 'First line\nSecond line']) as read:
+            result = extract_template_page(page, [{'number': '1'}, {'number': '2'}])
+        self.assertEqual([len(call.kwargs['contents']) for call in read.call_args_list], [2, 2])
+        self.assertEqual([(item.question_number, item.text) for item in result.segments],
+                         [('1', 'B'), ('2', 'First line\nSecond line')])
+
+    def test_template_number_recovery_keeps_original_box_and_requests_review(self):
+        from services.template_alignment_service import AlignedPage
+        from services.inference_profiles import FULL_LOCAL_PROFILE, LOCAL_PROFILE, local_profile, profile_scope
+        scan = np.full((100, 200, 3), 255, dtype=np.uint8)
+        blank = scan.copy()
+        bounds = [0, 0, scan.shape[1], scan.shape[0]]
+        aligned = AlignedPage(0, 0, scan, np.eye(3), scan.shape[:2], [{'question_number': '2', 'pixels': bounds}], blank)
+        context = [{'number': '2', 'question': 'Find the signed value.'}]
+        with profile_scope(local_profile(FULL_LOCAL_PROFILE)), patch('services.ocr_service.generate', return_value='N'), \
+                patch('services.printed_quantity_ocr.recover_printed_quantity', return_value='−٤ N') as recover:
+            local = extract_template_page(aligned, context)
+        self.assertEqual(recover.call_args.args[0], 'N')
+        np.testing.assert_array_equal(recover.call_args.args[1], scan)
+        np.testing.assert_array_equal(recover.call_args.args[2], blank)
+        segment, = local.segments
+        self.assertEqual((segment.text, segment.legibility), ('−٤ N', 'partial'))
+        self.assertEqual(segment.bounding_box, local.answer_regions[0].bounding_box)
+        self.assertIn('Check the sign and digits', local.answer_regions[0].note)
+        gemini_response = json.dumps({'2': {'text': 'N', 'language': 'en', 'legibility': 'clear', 'has_math': False}})
+        with profile_scope(local_profile(LOCAL_PROFILE)), patch('services.ocr_service.generate', return_value=gemini_response), \
+                patch('services.printed_quantity_ocr.recover_printed_quantity') as recover:
+            hosted = extract_template_page(aligned, context)
+        recover.assert_not_called()
+        self.assertEqual(hosted.segments[0].text, 'N')
+
+    def test_template_reader_sends_only_answer_crops_and_keeps_failed_box(self):
+        from services.template_alignment_service import AlignedPage
+        from services.inference_profiles import FULL_LOCAL_PROFILE, local_profile, profile_scope
+
+        page = np.full((100, 100, 3), 255, dtype=np.uint8)
+        page[:20] = 0  # Original printed question outside the approved boxes.
+        aligned = AlignedPage(0, 0, page, np.eye(3), (100, 100), [
+            {'question_number': '1', 'pixels': [10, 30, 90, 45]},
+            {'question_number': '2', 'pixels': [10, 60, 90, 80]},
+        ])
+        sizes = []
+
+        def read(**request):
+            sizes.extend((image.size, image.getextrema()[0]) for image in request['contents'][1:])
+            self.assertEqual(request['response_schema']['required'], ['1', '2'])
+            return json.dumps({'1': {'text': '−٤ N', 'language': 'mixed', 'legibility': 'clear', 'has_math': False},
+                               '2': {'text': '', 'language': 'en', 'legibility': 'illegible', 'has_math': False}})
+
+        with patch('services.ocr_service.generate', side_effect=read):
+            result = extract_template_page(aligned, [{'number': '1', 'question': 'Find force'},
+                                                     {'number': '2', 'question': 'Find speed'}])
+        self.assertEqual(sizes, [((80, 15), (255, 255)), ((80, 20), (255, 255))])
+        self.assertEqual([(segment.question_number, segment.text) for segment in result.segments], [('1', '−٤ N')])
+        self.assertAlmostEqual(result.segments[0].bounding_box.y, .3)
+        self.assertEqual([item.segment_indices for item in result.answer_regions], [[0], []])
+        self.assertFalse(result.coverage_reported_complete)
+
+        with profile_scope(local_profile(FULL_LOCAL_PROFILE)), patch('services.ocr_service.generate',
+                return_value='−٤ N') as raw:
+            single = extract_template_page(aligned, [{'number': '1', 'question': 'Find force'}])
+        self.assertEqual(raw.call_args.kwargs['local_context_limit'], 1536)
+        self.assertEqual(single.segments[0].text, '−٤ N')
+        self.assertEqual(single.segments[0].legibility, 'partial')
+        self.assertTrue(single.coverage_reported_complete)
+
+    def test_verified_template_submission_reads_boxes_and_preserves_roster_match(self):
+        from services.inference_profiles import LOCAL_PROFILE, local_profile, profile_scope
+        from services.template_alignment_service import AlignedPage
+        from services.answer_location_service import automatic_locations
+        from models import ProcessingJob
+
+        engine = create_engine('sqlite://')
+        self.addCleanup(engine.dispose)
+        Base.metadata.create_all(engine)
+        layout = AlignedPage(0, 0, np.full((100, 100, 3), 255, dtype=np.uint8), np.eye(3), (100, 100), [
+            {'question_number': '1', 'pixels': [10, 30, 90, 45]},
+        ])
+        with tempfile.TemporaryDirectory() as directory, sessionmaker(bind=engine)() as db:
+            paper = Path(directory, 'paper.pdf')
+            original = b'%PDF-synthetic fixture'
+            paper.write_bytes(original)
+            submission = Submission(id='verified-paper', institution_id='institution', exam_id='exam',
+                                    original_file_path=str(paper), status='uploaded', page_count=1,
+                                    student_id='roster-id', identity_status='matched')
+            job = ProcessingJob(id='ocr-job', institution_id='institution', submission_id=submission.id,
+                                job_type='ocr_submission', status='processing', payload={})
+            db.add_all([submission, Question(id='q1', institution_id='institution', exam_id='exam',
+                        question_number='1', question_text='Find force', max_score=2, order_index=1, rubric_json={}), job])
+            db.commit()
+            crop = json.dumps({'1': {'text': '−٤ N', 'language': 'mixed', 'legibility': 'clear', 'has_math': False}})
+            with profile_scope(local_profile(LOCAL_PROFILE)), \
+                    patch('services.template_review_service.check_template', return_value={0: layout}), \
+                    patch('services.ocr_service._split_pdf', return_value=[b'original page image']) as split_pdf, \
+                    patch('services.ocr_service.extract_page') as full_page, \
+                    patch('services.ocr_service.generate', return_value=crop) as read_box, \
+                    patch('services.answer_location_service.locate_answers') as locate:
+                with patch('services.scan_intake_service.grading_ownership_blocker', return_value='Page ownership changed'):
+                    with self.assertRaisesRegex(ValueError, 'Page ownership changed'):
+                        process_submission(submission.id, db, processing_job_id=job.id)
+                split_pdf.return_value = [b'original page image', b'unverified extra page']
+                with self.assertRaisesRegex(ValueError, 'does not cover every original page'):
+                    process_submission(submission.id, db, processing_job_id=job.id)
+                read_box.assert_not_called()
+                self.assertEqual(db.query(AnswerSource).count(), 0)
+                self.assertEqual(job.payload, {})
+                split_pdf.return_value = [b'original page image']
+                process_submission(submission.id, db, processing_job_id=job.id)
+                automatic_locations(job, db, lambda *_: None)
+            read_box.assert_called_once()
+            locate.assert_not_called()
+            full_page.assert_not_called()
+            self.assertEqual((submission.student_id, submission.identity_status), ('roster-id', 'matched'))
+            source = db.query(AnswerSource).one()
+            self.assertEqual((source.page_index, source.extracted_text), (0, '−٤ N'))
+            self.assertEqual(source.ocr_segment['mapping_method'], 'verified_template')
+            self.assertEqual(paper.read_bytes(), original)
+            self.assertEqual(job.payload['template_crop_submission_ids'], [submission.id])
+
+    def test_printed_prompt_read_reuses_only_a_clean_local_replacement(self):
+        from services.inference_profiles import FULL_LOCAL_PROFILE, local_profile, profile_scope
+
+        box = {'x': .1, 'y': .2, 'width': .7, 'height': .1}
+        stem = 'Which of the following is the SI unit of force?'
+        segment = {'question_number': '1', 'text': f'{stem}\nA. joule\nB. newton\nB',
+                   'language': 'en', 'legibility': 'clear', 'has_math': False, 'bounding_box': box}
+        first = {'page_language': 'en', 'segments': [segment], 'identity_legibility': 'not_found',
+                 'answer_regions': [{'bounding_box': box, 'segment_indices': [0]}],
+                 'coverage_reported_complete': True}
+        focused = {'answers': {'1': {key: value for key, value in {**segment, 'text': 'B'}.items()
+                                     if key != 'question_number'}}, 'page_language': 'en',
+                   'page_role': 'answers', 'identity_legibility': 'not_found', 'student_name': None,
+                   'student_id': None, 'untranscribed_region': None}
+        with Image.new('RGB', (25, 35), 'white') as page, io.BytesIO() as buffer:
+            page.save(buffer, format='PNG')
+            data = buffer.getvalue()
+        context = [{'number': '1', 'question': stem}]
+        with profile_scope(local_profile(FULL_LOCAL_PROFILE)), patch('services.ocr_service.generate',
+                side_effect=[json.dumps(first), json.dumps(focused)]) as read:
+            result = extract_page(data, ['1'], question_context=context)
+        self.assertNotIn(stem, read.call_args_list[0].kwargs['contents'][0])
+        self.assertNotIn(stem, read.call_args_list[1].kwargs['contents'][0])
+        self.assertEqual([(item.content_role, item.text) for item in result.segments],
+                         [('printed_prompt', segment['text']), ('answer', 'B')])
+        self.assertEqual([region.segment_indices for region in result.answer_regions], [[1]])
+        self.assertFalse(result.coverage_reported_complete)
+
+        focused['answers']['1']['text'] = stem
+        with profile_scope(local_profile(FULL_LOCAL_PROFILE)), patch('services.ocr_service.generate',
+                side_effect=[json.dumps(first), json.dumps(focused)]):
+            result = extract_page(data, ['1'], question_context=context)
+        self.assertEqual([item.content_role for item in result.segments], ['printed_prompt'])
+        self.assertEqual([region.segment_indices for region in result.answer_regions], [[]])
+        self.assertFalse(result.coverage_reported_complete)
+
+    def test_capacity_fallback_bounds_output_to_configured_question_slots(self):
+        from services.inference_profiles import FULL_LOCAL_PROFILE, local_profile, profile_scope
+        from services.inference_service import LocalInferenceCapacityError
+
+        box = {'x':.1, 'y':.3, 'width':.5, 'height':.1}
+        result = {'answers':{'1':None,'3':{'text':'القوة 13 N','bounding_box':box,'language':'mixed',
+                                      'legibility':'clear','has_math':False}},
+                  'untranscribed_region':{'x':.2,'y':.5,'width':.2,'height':.1},'page_language':'mixed',
+                  'page_role':'answers','student_name':None,'student_id':None,'identity_legibility':'not_found'}
+        with Image.new('RGB', (25, 35), 'white') as page, io.BytesIO() as buffer:
+            page.save(buffer,format='PNG')
+            with profile_scope(local_profile(FULL_LOCAL_PROFILE)), patch('services.ocr_service.generate',
+                    side_effect=[LocalInferenceCapacityError('Synthetic limit'),json.dumps(result)]) as generate:
+                parsed = extract_page(buffer.getvalue(),known_question_numbers=['1','3'])
+        self.assertEqual(generate.call_count,2)
+        schema=generate.call_args.kwargs['response_schema']['properties']['answers']
+        self.assertFalse(schema['additionalProperties'])
+        self.assertEqual(schema['required'],['1','3'])
+        self.assertEqual([(s.question_number,s.text) for s in parsed.segments],[('3','القوة 13 N')])
+        self.assertEqual([r.segment_indices for r in parsed.answer_regions],[[0],[]])
+        self.assertFalse(parsed.coverage_reported_complete)
+
+    def test_capacity_fallback_reads_both_sections_and_restores_page_coordinates(self):
+        from services.inference_profiles import FULL_LOCAL_PROFILE, local_profile, profile_scope
+        from services.inference_service import LocalInferenceCapacityError
+
+        with Image.new('RGB', (200, 300), 'white') as page, io.BytesIO() as buffer:
+            draw = ImageDraw.Draw(page)
+            draw.rectangle((22, 40, 165, 70), fill='blue')
+            draw.rectangle((25, 200, 165, 225), fill='blue')
+            page.save(buffer, format='PNG')
+            image_bytes = buffer.getvalue()
+        box = {'x': .1, 'y': .2, 'width': .7, 'height': .1}
+
+        def section(label):
+            return json.dumps({'page_language':'en', 'identity_legibility':'not_found', 'page_role':'answers',
+                'segments':[{'question_number':label, 'text':f'work {label}', 'language':'en',
+                             'legibility':'clear', 'has_math':False, 'bounding_box':box}],
+                'answer_regions':[{'bounding_box':box, 'segment_indices':[0, 12]}],
+                'coverage_reported_complete':True})
+
+        sizes = []
+        outputs = iter([LocalInferenceCapacityError('Synthetic limit'), section('1'), section('2')])
+
+        def read(**request):
+            sizes.append(request['contents'][1].size)
+            item = next(outputs)
+            if isinstance(item, Exception):
+                raise item
+            return item
+
+        with profile_scope(local_profile(FULL_LOCAL_PROFILE)), patch('services.ocr_service.generate', side_effect=read):
+            parsed = extract_page(image_bytes)
+        self.assertEqual(sizes, [(200, 300), (200, 150), (200, 150)])
+        self.assertEqual([segment.question_number for segment in parsed.segments], ['1','2'])
+        self.assertAlmostEqual(parsed.segments[0].bounding_box.y, .1)
+        self.assertAlmostEqual(parsed.segments[1].bounding_box.y, .6)
+        self.assertEqual([region.segment_indices for region in parsed.answer_regions], [[0,-1],[1,-1]])
+        self.assertFalse(parsed.coverage_reported_complete)
+
+    def test_native_page_read_recovers_output_headroom_without_changing_evidence(self):
+        from services.inference_profiles import FULL_LOCAL_PROFILE, VISION_MODEL, VISION_NUM_CTX, local_profile, profile_scope
+
+        with Image.new('RGB', (20, 30), 'white') as page, io.BytesIO() as buffer:
+            page.save(buffer, format='PNG')
+            image_bytes = buffer.getvalue()
+        first_limit = VISION_NUM_CTX // 4
+        prompt_tokens = VISION_NUM_CTX // 2 + 69
+        response = {'model': VISION_MODEL, 'done': True, 'done_reason': 'length',
+                    'prompt_eval_count': prompt_tokens, 'eval_count': first_limit,
+                    'message': {'content': '{"segments":['}}
+        box = {'x': 60, 'y': 100, 'width': 610, 'height': 90}
+        complete = {'page_language': 'mixed', 'identity_legibility': 'not_found', 'page_role':'answers',
+                    'coordinate_scale': 'normalized_1000', 'segments': [{'question_number':'3a', 'text':'القوة 13 N',
+                        'language':'mixed', 'legibility':'clear', 'has_math':False, 'bounding_box':box}],
+                    'answer_regions':[{'bounding_box':box, 'segment_indices':[0]}], 'coverage_reported_complete':True}
+        finished = {**response, 'done_reason':'stop', 'message':{'content':json.dumps(complete, ensure_ascii=False)}}
+        with profile_scope(local_profile(FULL_LOCAL_PROFILE)), \
+                patch('services.inference_service._ollama_json', side_effect=[response, finished]) as send:
+            parsed = extract_page(image_bytes, known_question_numbers=['3'])
+        first, second = [call.kwargs['body'] for call in send.call_args_list]
+        self.assertEqual(second, {**first, 'options': {**first['options'], 'num_predict': VISION_NUM_CTX - prompt_tokens}})
+        self.assertEqual(first['format']['properties']['coordinate_scale']['const'], 'normalized_1000')
+        self.assertIn('AVAILABLE QUESTION LABELS FOR THIS EXAM: 3', first['messages'][0]['content'])
+        self.assertEqual(len(first['messages'][0]['images']), 1)
+        self.assertFalse(first['truncate'])
+        self.assertFalse(first['shift'])
+        self.assertEqual(parsed.segments[0].text, 'القوة 13 N')
+        self.assertEqual(parsed.segments[0].bounding_box.y, .1)
+        self.assertEqual(parsed.answer_regions[0].segment_indices, [0])
+
     def test_page_reading_retries_coordinates_outside_the_normalized_scale(self):
         page = {"page_language": "en", "identity_legibility": "not_found", "segments": [],
                 "answer_regions": [{"bounding_box": {"x": 800, "y": 340, "width": 100, "height": 40}}]}

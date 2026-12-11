@@ -6,13 +6,21 @@
   let exam=null,epoch=0,request=0,viewRequest=0,busy=false,loading=false,uncertain=false,data=null,stage='sources';
   let draftingState='';
   let draftingFailures=[];
+  let preparation=null;
+  const preparationWaitMs=60_000;
+  const draftResponseDeadlineMs=7*60_000;
   const safe=()=>!busy && !window.MisraTeaching?.hasUnsaved() && !window.MisraLedgerEditors?.hasUnsaved() && !window.MisraAssessmentSources?.hasUnsaved();
   function controls(){
     $('guide-approve').disabled=busy || loading || uncertain || !data?.can_approve || !data.pending_count || !$('guide-confirm').checked || !safe();
     $('guide-confirm').disabled=busy || loading || !data;
     $('guide-refresh').disabled=busy || loading;
-    document.querySelectorAll('.guide-steps button,[data-guide-step],[data-guide-generate],[data-guide-question],[data-setup-path]').forEach(el=>el.disabled=busy);
-    $('guide-review').setAttribute('aria-busy',String(busy || loading));
+    document.querySelectorAll('.guide-steps button,[data-guide-step],[data-guide-generate],[data-guide-question],[data-guide-fix],[data-setup-path]').forEach(el=>{
+      el.disabled=busy || (el.hasAttribute('data-guide-generate') && Boolean(preparation || loading));
+    });
+    document.querySelectorAll('[data-guide-stop-wait]').forEach(el=>el.hidden=!preparation || preparation.detached);
+    document.querySelectorAll('[data-guide-draft-elapsed]').forEach(el=>el.hidden=!preparation || preparation.detached);
+    document.querySelectorAll('[data-guide-open-wait]').forEach(el=>el.hidden=!preparation?.detached);
+    $('guide-review').setAttribute('aria-busy',String(loading || (busy && !preparation)));
     const reopen=$('guide-reopen');if(reopen)reopen.disabled=busy||loading||uncertain||!data||!safe();
   }
   const sourceCopy=row=>row.sources && row.sources.mode!=='disabled' ? `${row.source_exception && row.source_exception.mode!=='inherit' ? 'Question exception' : 'Assessment sources'} · ${row.sources.bindings.length} reference(s)` : 'No course source selected';
@@ -62,9 +70,12 @@
       <div>${missing.length?`<h4>${missing.length===1?'One uploaded guide needs scoring rules':missing.length+' questions need explicit scoring rules'}</h4>
         <p>Your saved answer keys and marking guidance are kept. Convert them into criteria with explicit marks, then review the result.</p>`:''}
         <p data-guide-draft-status role="status">${esc(draftingState)}</p>
+        <p data-guide-draft-elapsed aria-hidden="true" hidden></p>
         <div data-guide-draft-failures>${failures.length?`<ul>${failures.map(row=>`<li><strong>Question ${esc(row.number)}</strong>
-          <p>${esc(row.message)}</p><button type="button" data-guide-fix="${esc(row.id)}">Review AI suggestions &amp; fix question ${esc(row.number)}</button></li>`).join('')}</ul>`:''}</div></div>
-      ${missing.length&&stage==='review'?'<button type="button" class="primary" data-guide-generate>Prepare unfinished scoring rules</button>':''}</section>`;
+          <p>${esc(row.message)}</p><button type="button" ${row.unconfirmed?'data-guide-question':'data-guide-fix'}="${esc(row.id)}">${row.unconfirmed?'Open question ':'Review AI suggestions &amp; fix question '}${esc(row.number)}</button></li>`).join('')}</ul>`:''}</div></div>
+      <div class="inline-actions">${missing.length&&stage==='review'?'<button type="button" class="primary" data-guide-generate>Prepare unfinished scoring rules</button>':''}
+      <button type="button" data-guide-stop-wait hidden>Stop waiting</button>
+      <button type="button" data-guide-open-wait hidden>Open current question</button></div></section>`;
   }
   function renderAutomation(){
     const host=$('guide-automation');
@@ -130,48 +141,84 @@
     }
     return true;
   }
+  function updateDrafting(message){
+    draftingState=message;
+    document.querySelectorAll('[data-guide-draft-status]').forEach(node=>node.textContent=message);
+  }
+  function stopWaiting(batch,slow=false){
+    if(preparation!==batch || batch.detached)return;
+    routeScope.cancelTimer(batch.timer);
+    batch.detached=true;
+    busy=false;
+    updateDrafting((slow?'The AI is taking longer than expected. ':'')+
+      'You can review now. Question '+batch.number+' may still save a draft. The remaining questions stay unfinished.');
+    controls();
+    if(!slow)document.querySelector('#guide-review:not([hidden]) [data-guide-open-wait], #guide-outline:not([hidden]) [data-guide-open-wait]')?.focus();
+  }
+  function showDraftWait(batch){
+    const elapsed=Date.now()-batch.started;
+    if(elapsed>=preparationWaitMs){stopWaiting(batch,true);return;}
+    document.querySelectorAll('[data-guide-draft-elapsed]').forEach(el=>el.textContent='Waiting for AI · '+Math.floor(elapsed/1000)+' s');
+    batch.timer=routeScope.later(()=>showDraftWait(batch),1000);
+  }
   async function generateMissing({automatic=false,skipIds=[]}={}){
-    if(loading||!data)return;
+    if(preparation||loading||!data)return;
     if(!safe()){window.showToast('Finish or save your current edits before drafting rubrics.','info');return;}
     const rows=data.questions.filter(row=>needsDraft(row)&&!skipIds.includes(row.question_id));
     if(!rows.length&&skipIds.length){window.showToast('Questions saved without reference material. Add guidance or request an AI draft whenever you are ready.','info');return;}
     if(!rows.length){window.showToast('All questions already have prepared scoring rules. Nothing was changed.','info');await show('review');return;}
-    if(!automatic&&!await MisraWorkspace.confirm('Prepare scoring rules for '+rows.length+' unfinished question(s) using the saved marking guidance? Already prepared rubrics will be kept. Review the new drafts before approval.',{title:'Prepare scoring rules?',action:'Prepare drafts'}))return;
     const current=epoch;
+    const guide=data;
+    if(!automatic&&!await MisraWorkspace.confirm('Prepare scoring rules for '+rows.length+' unfinished question(s) using the saved marking guidance? Already prepared rubrics will be kept. Review the new drafts before approval.',{title:'Prepare scoring rules?',action:'Prepare drafts'}))return;
+    if(current!==epoch||guide!==data||preparation||!safe())return;
+    const batch={id:'',number:'',started:0,timer:undefined,detached:false};
+    preparation=batch;
+    $('guide-confirm').checked=false;
     busy=true;controls();
     draftingFailures=[];
     document.querySelectorAll('[data-guide-draft-failures]').forEach(node=>node.replaceChildren());
     let completed=0;
-    function update(message){
-      draftingState=message;
-      document.querySelectorAll('[data-guide-draft-status]').forEach(node=>node.textContent=message);
-    }
     try{
       for(const row of rows){
-        if(current!==epoch||routeScope.signal.aborted)return;
-        update('Drafting question '+row.question_number+' · '+(completed+draftingFailures.length+1)+' of '+rows.length);
+        if(current!==epoch||routeScope.signal.aborted||batch.detached)break;
+        batch.id=row.question_id;
+        batch.number=row.question_number;
+        batch.started=Date.now();
+        updateDrafting('Drafting question '+row.question_number+' · '+(completed+draftingFailures.length+1)+' of '+rows.length);
+        showDraftWait(batch);
         try{
-          const result=await MisraAPI.draftMissingRubric(row.question_id);
+          const result=await MisraAPI.draftMissingRubric(row.question_id,AbortSignal.timeout(draftResponseDeadlineMs));
           if(result?.rubric_version?.status!=='draft'||result.rubric_version.question_id!==row.question_id||
             result.rubric_version.rubric_json?.scoring_contract!=='exact')throw Error('Draft confirmation unavailable.');
           completed++;
         }catch(error){
           if(current!==epoch||routeScope.signal.aborted)return;
+          if(!error.status||error.status===504){
+            draftingFailures.push({id:row.question_id,number:row.question_number,unconfirmed:true,
+              message:'The server did not confirm a draft. Check the saved question before trying again.'});
+            break;
+          }
           const message=[409,422,502].includes(error.status)&&typeof error.detail==='string'
             ?error.detail:error.detail?.message||'Draft status could not be confirmed. Check saved questions before retrying.';
           draftingFailures.push({id:row.question_id,number:row.question_number,diagnostics:error.detail?.code==='criterion_total_mismatch'?error.detail:null,message:message+(/assigned|sum|total|marks/i.test(message)?' This question is worth '+row.max_score+' marks. Review the total and AI criteria using the button below.':' Open the saved question below to review its answer and AI suggestions.')});
-        }
+        }finally{routeScope.cancelTimer(batch.timer);}
       }
     }finally{
       if(current===epoch&&!routeScope.signal.aborted){
-        busy=false;
-        update((completed===1?'1 rubric saved for review.':completed+' rubrics saved for review.')+
+        preparation=null;
+        if(!batch.detached)busy=false;
+        updateDrafting((completed===1?'1 rubric saved for review.':completed+' rubrics saved for review.')+
           (draftingFailures.length?' Still to check: '+draftingFailures.map(row=>row.number).join(', ')+'.':''));
-        window.MisraLedgerEditors.reset(exam);
-        window.dispatchEvent(new CustomEvent('misra:ledger-foundations-changed'));
-        await refresh();
-        if(!draftingFailures.length&&data&&!data.questions.some(needsDraft)){await show('review');$('guide-status').textContent='Scoring rules prepared successfully. Review the criteria and approve the guide to continue to student papers.';}
-        else if(draftingFailures.length)$('guide-automation').insertAdjacentHTML('beforeend',`<div class="preparation-fixes" role="alert"><strong>${draftingFailures.length} question(s) need a fix</strong>${draftingFailures.map(row=>`<p>${esc(row.message)}</p><button type="button" data-guide-fix="${esc(row.id)}">Review AI suggestions for question ${esc(row.number)}</button>`).join('')}</div>`);
+        controls();
+        if(batch.detached){
+          if(safe())await refresh();
+        }else{
+          window.MisraLedgerEditors.reset(exam);
+          window.dispatchEvent(new CustomEvent('misra:ledger-foundations-changed'));
+          await refresh();
+          if(!draftingFailures.length&&data&&!data.questions.some(needsDraft)){await show('review');$('guide-status').textContent='Scoring rules prepared successfully. Review the criteria and approve the guide to continue to student papers.';}
+          else if(draftingFailures.length)$('guide-automation').insertAdjacentHTML('beforeend',`<div class="preparation-fixes" role="alert"><strong>${draftingFailures.length} question(s) need a fix</strong>${draftingFailures.map(row=>`<p>${esc(row.message)}</p><button type="button" ${row.unconfirmed?'data-guide-question':'data-guide-fix'}="${esc(row.id)}">${row.unconfirmed?'Open question ':'Review AI suggestions for question '}${esc(row.number)}</button>`).join('')}</div>`);
+        }
       }
     }
   }
@@ -179,6 +226,10 @@
   $('author-rubrics').addEventListener('click',()=>show('questions'));
   $('guide-review-tab').addEventListener('click',()=>show('review'));
   $('manage-course-library').addEventListener('click',()=>window.MisraLedgerEditors.show('library'));
+  $('ledger-setup').addEventListener('click',e=>{
+    if(e.target.closest('[data-guide-stop-wait]')&&preparation)stopWaiting(preparation);
+    if(e.target.closest('[data-guide-open-wait]')&&preparation?.detached)show('questions',preparation.id);
+  });
   $('ledger-setup').addEventListener('click',e=>{const fix=e.target.closest('[data-guide-fix]');if(fix){show('questions',fix.dataset.guideFix).then(changed=>{if(changed)window.MisraLedgerEditors.previewFix(draftingFailures.find(row=>row.id===fix.dataset.guideFix)?.diagnostics);});return;}if(e.target.closest('[data-guide-generate]')){if(stage==='sources')show('questions').then(changed=>{if(changed)generateMissing();});else generateMissing();return;}const path=e.target.closest('[data-setup-path]');if(path){
       const kind=path.dataset.setupPath;
       show(kind==='scratch'?'questions':'sources').then(changed=>{
@@ -198,7 +249,7 @@
     catch(error){if(current===epoch){uncertain=true;$('guide-confirm').checked=false;$('guide-approval-state').textContent=`${error.message} Refresh the saved guide before another approval; do not repeat blindly.`;}}
     finally{if(current===epoch){busy=false;controls();}}
   });
-  routeScope.listen(window,'misra:assessment-loaded',e=>{++epoch;++request;exam={id:e.detail.examId,course_id:e.detail.courseId};busy=loading=uncertain=false;data=null;draftingState='';draftingFailures=[];stage='sources';$('ledger-setup').dataset.stage='sources';$('ledger-setup').dataset.editing='false';$('guide-confirm').checked=false;$('guide-approval-state').textContent='';$('guide-start').hidden=true;$('guide-start-over').hidden=false;$('guide-sources-stage').hidden=false;$('guide-questions-stage').hidden=true;$('guide-review').hidden=true;[['guide-sources-tab',true],['author-rubrics',false],['guide-review-tab',false]].forEach(([id,value])=>$(id).setAttribute('aria-pressed',String(value)));const wanted=MisraWorkspace.currentURL().searchParams.get('rubric_question');refresh().then(()=>{if(wanted&&data?.questions.some(row=>row.question_id===wanted))show('questions',wanted);});});
+  routeScope.listen(window,'misra:assessment-loaded',e=>{++epoch;++request;routeScope.cancelTimer(preparation?.timer);preparation=null;exam={id:e.detail.examId,course_id:e.detail.courseId};busy=loading=uncertain=false;data=null;draftingState='';draftingFailures=[];stage='sources';$('ledger-setup').dataset.stage='sources';$('ledger-setup').dataset.editing='false';$('guide-confirm').checked=false;$('guide-approval-state').textContent='';$('guide-start').hidden=true;$('guide-start-over').hidden=false;$('guide-sources-stage').hidden=false;$('guide-questions-stage').hidden=true;$('guide-review').hidden=true;[['guide-sources-tab',true],['author-rubrics',false],['guide-review-tab',false]].forEach(([id,value])=>$(id).setAttribute('aria-pressed',String(value)));const wanted=MisraWorkspace.currentURL().searchParams.get('rubric_question');refresh().then(()=>{if(wanted&&data?.questions.some(row=>row.question_id===wanted))show('questions',wanted);});});
   routeScope.listen(window,'misra:ledger-foundations-changed',()=>{if(!busy && safe())refresh();});
   routeScope.listen(window,'misra:guide-editor-opened',()=>{++viewRequest;focusEditor(true);});
   routeScope.listen(window,'misra:guide-question-removed',()=>{focusEditor(false);$('guide-confirm').checked=false;$('guide-approval-state').textContent='';$('author-new-question').focus({preventScroll:true});});

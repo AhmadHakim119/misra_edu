@@ -28,11 +28,11 @@ class ActivityControlTests(unittest.TestCase):
         self.assertEqual(job_to_dict(job)['status'],'cancelled')
         with self.assertRaisesRegex(ValueError,'Cancelled'):retry_processing_job(job,self.db)
 
-    def test_running_pause_waits_for_checkpoint_and_signals_worker(self):
+    def test_running_pause_is_durable_until_checkpoint(self):
         job=self._job(status='processing')
         with patch('services.job_queue_service.redis_connection') as redis:
             control_processing_job(job,self.db,'pause')
-            redis.return_value.set.assert_called_once()
+            redis.assert_not_called()
         self.assertEqual(job.status,'processing')
         self.assertEqual(job_to_dict(job)['status'],'pausing')
 
@@ -45,7 +45,7 @@ class ActivityControlTests(unittest.TestCase):
         self.assertNotIn('activity_control',resumed.payload)
         self.assertEqual(job_to_dict(resumed)['status'],'processing')
         self.assertEqual(resumed.progress_message,'Pause cancelled; processing continues')
-        self.assertEqual(redis.return_value.delete.call_count,1)
+        redis.assert_not_called()
 
     def test_cancelled_pause_checkpoint_requeues_the_same_job(self):
         """A Keep-running click may clear Redis just after a checkpoint raised."""
@@ -53,12 +53,19 @@ class ActivityControlTests(unittest.TestCase):
         from services.job_execution_service import execute_processing_job
         job = self._job(status='queued', rq_job_id='rq-resume-race', job_type='grade_submission')
         rq = Mock(id='rq-resume-race')
+        def crossed_checkpoint(item, db):
+            with self.Session() as api:
+                owned = api.get(type(item), item.id)
+                control_processing_job(owned, api, 'pause')
+                api.commit()
+                control_processing_job(owned, api, 'resume')
+                api.commit()
+            raise GradingStopped()
         with patch('services.job_execution_service.SessionLocal', self.Session), \
                 patch('services.job_execution_service.get_current_job', return_value=rq), \
-                patch('services.job_execution_service.redis_connection') as redis, \
-                patch('services.job_execution_service._grade_submission', side_effect=GradingStopped()), \
+                patch('services.job_queue_service.redis_connection'), \
+                patch('services.job_execution_service._grade_submission', side_effect=crossed_checkpoint), \
                 patch('services.job_execution_service.dispatch_processing_job', side_effect=lambda item, db: item) as dispatch:
-            redis.return_value.get.return_value = None
             execute_processing_job(job.id)
         self.db.expire_all()
         saved = self.db.get(type(job), job.id)
@@ -89,23 +96,20 @@ class ActivityControlTests(unittest.TestCase):
     def test_running_setup_pauses_even_if_progress_overwrites_payload(self):
         from services.job_execution_service import execute_processing_job
         from services.grading_control import check_grading_active
-        job=self._job(job_type='exam_setup',rq_job_id='rq-control',payload={'exam_id':self.exam.id})
-        signals={}
-        redis=Mock()
-        redis.get.side_effect=lambda key:signals.get(key)
-        redis.set.side_effect=lambda key,value:signals.update({key:value.encode()})
+        from services.inference_profiles import capture_job_profile
+        job=self._job(job_type='exam_setup',rq_job_id='rq-control',
+                      payload={'exam_id':self.exam.id, '_inference_profile':capture_job_profile()})
         rq=Mock(id='rq-control')
         def extraction(current,db,progress):
             with self.Session() as api:
                 owned=api.get(type(job),job.id)
                 control_processing_job(owned,api,'pause');api.commit()
-            current.payload={'exam_id':self.exam.id,'pages':{'0:0':{'questions':[]}}}
-            db.commit()
-            check_grading_active()
+            current.payload={**current.payload,'pages':{'0:0':{'questions':[]}}}
+            progress(1, 2, 'Read page')
             raise AssertionError('Paused work continued')
-        with patch('services.job_execution_service.SessionLocal',self.Session),patch('services.job_execution_service.get_current_job',return_value=rq),patch('services.job_execution_service.redis_connection',return_value=redis),patch('services.job_queue_service.redis_connection',return_value=redis),patch('services.exam_setup_service.extract_setup_documents',side_effect=extraction):
+        with patch('services.job_execution_service.SessionLocal',self.Session),patch('services.job_execution_service.get_current_job',return_value=rq),patch('services.exam_setup_service.extract_setup_documents',side_effect=extraction):
             execute_processing_job(job.id)
         self.db.expire_all()
         saved=self.db.get(type(job),job.id)
         self.assertEqual(job_to_dict(saved)['status'],'paused')
-        self.assertIn('pages',saved.payload)
+        self.assertNotIn('pages',saved.payload)

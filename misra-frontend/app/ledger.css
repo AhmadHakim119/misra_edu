@@ -63,11 +63,12 @@ html { scrollbar-color:var(--muted) var(--secondary); }
 .workflow-panel .btn-primary { background:var(--accent); color:var(--surface); font-weight:700; }
 .workflow-panel [role="alert"] { color:var(--danger); }
 .upload-modes button[aria-pressed="true"] { background:var(--active); border-color:var(--accent); }
-.workflow-panel .upload-drop { display:grid; gap:14px; padding:30px; border:1px dashed var(--muted); border-radius:8px; background:var(--ground); cursor:pointer; transition:background 180ms ease-out,border-color 180ms ease-out,transform 180ms ease-out; }
-.upload-drop:hover:not(.locked),.upload-drop.dragging { background:var(--active); border-color:var(--accent); transform:translateY(-2px); }
-.upload-drop.locked { cursor:default; }
+.workflow-panel .upload-drop { display:flex; flex-wrap:wrap; align-items:center; gap:12px 24px; padding:24px; border:1px dashed var(--muted); border-radius:8px; background:var(--ground); transition:background 180ms ease-out,border-color 180ms ease-out; }
+.upload-drop:has(button:hover),.upload-drop.dragging { background:var(--active); border-color:var(--accent); }
+.upload-drop.locked { border-style:solid; border-color:var(--line); }
 .upload-drop.selected { border-style:solid; background:var(--active); }
-.upload-drop span { color:var(--muted); font-size:14px; }
+.upload-drop p { margin:4px 0 0; color:var(--muted); font-size:14px; }
+#ledger-upload-title:focus { outline:none; }
 .upload-selection { list-style:none; padding:0; }
 .upload-selection li { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:12px 0; border-bottom:1px solid var(--line); overflow-wrap:anywhere; }
 .upload-selection li>span { min-width:0; }
@@ -285,3 +286,5 @@ pre { white-space:pre-wrap; overflow-wrap:anywhere; font-family:inherit; }
   #native-export-checks td:nth-child(3),#native-export-checks td:nth-child(4) { grid-column:1 / -1; }
   #native-export-checks td p { margin:6px 0; }
 }
+.paper-section #open-manual-marking { display: inline-block; margin-block-end: .6rem; }
+.paper-section #open-manual-marking[hidden] { display: none; }

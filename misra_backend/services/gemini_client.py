@@ -30,9 +30,13 @@ def _is_transient_error(retry_state):
     reraise=True
 )
 def generate(contents, model=DEFAULT_MODEL, json_mode=False):
+    from services.grading_control import check_grading_active
+
+    check_grading_active()
     if client is None:
         raise RuntimeError("This operation needs GEMINI_API_KEY (OCR/setup or Gemini grading). Configure it or use an explicitly supported alternative; no fallback was attempted.")
     config = types.GenerateContentConfig(
+        http_options=types.HttpOptions(timeout=60_000),
         response_mime_type="application/json" if json_mode else "text/plain"
     )
     response = client.models.generate_content(
@@ -40,4 +44,5 @@ def generate(contents, model=DEFAULT_MODEL, json_mode=False):
         contents=contents,
         config=config
     )
+    check_grading_active()
     return response.text

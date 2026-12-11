@@ -20,12 +20,17 @@ _TRANSIENT_CODES = frozenset({500, 502, 503, 504})
 _MODEL_UNAVAILABLE_CODES = _TRANSIENT_CODES | {404, 408, 429}
 _RETRY_DELAYS = (2, 4)
 DEFAULT_FREE_MODEL = 'nvidia/nemotron-3.5-super-vl:free'
+DEFAULT_OPENROUTER_MODEL = 'google/gemini-3.1-flash-lite'
 _FREE_FALLBACKS = (DEFAULT_FREE_MODEL, 'google/gemma-4-26b-a4b-it:free', 'google/gemma-4-31b-it:free')
 _FREE_MODEL_ID = re.compile(r'[a-z0-9][a-z0-9._-]*/[a-z0-9][a-z0-9._-]*:free')
 _PAID_FALLBACKS = ('google/gemma-4-26b-a4b-it', 'deepseek/deepseek-v4.1-flash')
 # OpenRouter expects token prices in USD per million, and image/request prices per item.
 _FREE_CAPS = {'prompt': 0, 'completion': 0, 'image': 0, 'request': 0}
 _PAID_CAPS = {**_FREE_CAPS, 'prompt': .20, 'completion': .70}
+_GEMINI_CAPS = {**_FREE_CAPS, 'prompt': .30, 'completion': 1.60, 'image': .00000030}
+_UNUSED_PRICE_FIELDS = frozenset({
+    'audio', 'input_audio', 'output_audio', 'input_audio_cache', 'video', 'web_search', 'discount',
+})
 logger = logging.getLogger(__name__)
 
 
@@ -66,6 +71,10 @@ def _http_free_quota_reached(error):
 
 
 def paid_fallback_enabled():
+    from services.inference_profiles import active_profile
+    profile = active_profile()
+    if profile is not None:
+        return profile.get('paid_fallback', False)
     return os.getenv('OPENROUTER_ALLOW_PAID_FALLBACK', 'false').lower() == 'true'
 
 
@@ -159,9 +168,12 @@ def _prices_fit(entry, caps):
         return False
     # Catalog token prices are per token. Any unrecognized nonzero fee is excluded.
     limits = {**caps, 'prompt': caps['prompt']/1_000_000, 'completion': caps['completion']/1_000_000,
-              'input_cache_read': caps['prompt']/1_000_000, 'input_cache_write': caps['prompt']/1_000_000}
+              'input_cache_read': caps['prompt']/1_000_000, 'input_cache_write': caps['prompt']/1_000_000,
+              'internal_reasoning': caps['completion']/1_000_000}
     try:
-        return all(0 <= float(price) <= limits.get(field, 0) for field, price in pricing.items())
+        # These requests only send text and images, with no attached tools.
+        return all(0 <= float(price) <= limits.get(field, 0) for field, price in pricing.items()
+                   if field not in _UNUSED_PRICE_FIELDS)
     except (TypeError, ValueError):
         return False
 
@@ -183,7 +195,7 @@ def _send_completion(body, key, timeout, *, routed):
     return _read_json(request, timeout, routed=True) if routed else _read_json(request, timeout)
 
 
-def _complete_model(parts, image_count, model, entry, key, timeout, *, routed=False, paid=False, response_schema=None):
+def _complete_model(parts, image_count, model, entry, key, timeout, *, routed=False, paid=False, response_schema=None, caps=None):
     body = {"model":model, "messages":[{"role":"user", "content":parts}], "max_tokens":4000,
         "temperature":0, "reasoning":{"enabled":False},
         "provider":{"allow_fallbacks":False, "max_price":{"prompt":0, "completion":0}}}
@@ -191,7 +203,7 @@ def _complete_model(parts, image_count, model, entry, key, timeout, *, routed=Fa
     if 'response_format' in parameters:
         body["response_format"] = {"type":"json_object"}
     if routed:
-        body['provider'] = {'allow_fallbacks': True, 'max_price': _PAID_CAPS if paid else _FREE_CAPS}
+        body['provider'] = {'allow_fallbacks': True, 'max_price': caps or (_PAID_CAPS if paid else _FREE_CAPS)}
         if 'reasoning' not in parameters:
             body.pop('reasoning')
         if paid:
@@ -257,6 +269,27 @@ def complete_free(contents, *, model=None, api_key=None, timeout=60):
     if image_count and 'image' not in _modalities(entry, 'input_modalities'):
         raise ValueError('The selected free model does not accept images. Select a free vision model; text-only fallback is prohibited.')
     return _complete_model(parts, image_count, model, entry, key, timeout)
+
+
+def complete_openrouter(contents, *, model, response_schema=None, timeout=60):
+    """Use a pinned Gemini model through the server's OpenRouter credentials."""
+    from services.grading_control import check_grading_active
+
+    key = os.getenv('OPENROUTER_API_KEY')
+    if not key:
+        raise RoutedInferenceError('OPENROUTER_API_KEY is missing.')
+    if not re.fullmatch(r'google/gemini-[a-z0-9.-]+', model):
+        raise RoutedInferenceError('Choose a pinned Google Gemini model for OpenRouter.')
+    try:
+        parts, image_count = _prepare_contents(contents)
+        entry = _catalog(timeout).get(model)
+        if not entry or not _accepts_request(entry, image_count) or not _prices_fit(entry, _GEMINI_CAPS):
+            raise RoutedInferenceError('The selected OpenRouter Gemini model is unavailable, incompatible, or above the configured price limits.')
+        check_grading_active()
+        return _complete_model(parts, image_count, model, entry, key, timeout, routed=True, paid=True,
+                               response_schema=response_schema, caps=_GEMINI_CAPS)
+    except (OpenRouterError, ValueError) as error:
+        raise RoutedInferenceError(str(error)) from None
 
 
 def complete_routed(contents, *, model, response_schema=None, exclude_models=(), timeout=60):

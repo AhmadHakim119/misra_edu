@@ -1,17 +1,19 @@
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, ValidationError, field_validator
 from sqlalchemy.orm import Session
 from sqlalchemy import or_, inspect
 
 from database import get_db
 from models import Exam, ProcessingJob, User, AnswerKeyVersion
+from schemas.exam_template import TemplateOutline, TemplateVersionRecord
 from schemas.source_question_drafts import SourceQuestionDraftRequest
 from services.auth_dependencies import require_instructor
 from services.audit_service import record_audit_event
 from services.exam_setup_service import ConfirmImport, SETUP_DIR, confirm_import, owned_exam, safe_setup_path, setup_readiness
-from services.job_queue_service import dispatch_processing_job, job_to_dict
-from services.upload_security_service import UploadValidationError, remove_stored_uploads, store_validated_batch
+from services import exam_template_service
+from services.job_queue_service import dispatch_processing_job, job_to_dict, new_processing_job
+from services.upload_security_service import UploadValidationError, remove_stored_uploads, store_validated_batch, store_validated_upload
 
 router = APIRouter(prefix='/api', tags=['assessment-setup'])
 
@@ -57,7 +59,7 @@ def draft_source_questions(exam_id: str, payload: SourceQuestionDraftRequest,
         if ((job.payload or {}).get('purpose') == PURPOSE and job.payload.get('generation_request') == request
                 and (job.payload.get('source_package') or {}).get('instructor_profile') == package.get('instructor_profile')):
             return public_import(job)
-    job = ProcessingJob(institution_id=user.institution_id, requested_by=user.id, job_type='exam_setup',
+    job = new_processing_job(institution_id=user.institution_id, requested_by=user.id, job_type='exam_setup',
         status='queued', max_attempts=2, progress_total=1, progress_message='Waiting to generate source-grounded question drafts',
         payload=dict(exam_id=exam.id, purpose=PURPOSE, documents=[], generation_request=request,
                      source_package=package, source_package_sha256=snapshot_hash(package)))
@@ -73,7 +75,66 @@ def draft_source_questions(exam_id: str, payload: SourceQuestionDraftRequest,
 @router.get('/exams/{exam_id}/setup-readiness')
 def readiness(exam_id: str, db: Session = Depends(get_db), user: User = Depends(require_instructor)):
     owned_exam(db, user, exam_id)
-    return setup_readiness(db, exam_id)
+    template = exam_template_service.current_template(db, exam_id)
+    return {**setup_readiness(db, exam_id), 'template_id': template.id if template else None}
+
+
+@router.get('/exams/{exam_id}/templates/current', response_model=TemplateVersionRecord | None)
+def get_current_template(exam_id: str, db: Session = Depends(get_db), user: User = Depends(require_instructor)):
+    owned_exam(db, user, exam_id)
+    version = exam_template_service.current_template(db, exam_id)
+    return exam_template_service.describe_template(version) if version else None
+
+
+@router.post('/exams/{exam_id}/templates', response_model=TemplateVersionRecord)
+async def confirm_template(exam_id: str, blank_exam: UploadFile = File(...),
+                           outline: str = Form(...), db: Session = Depends(get_db),
+                           user: User = Depends(require_instructor)):
+    exam = owned_exam(db, user, exam_id)
+    if not exam_template_service.schema_available(db):
+        raise HTTPException(503, 'Back up the database and apply the exam template upgrade.')
+    stored = None
+    try:
+        confirmed_outline = TemplateOutline.model_validate_json(outline)
+        stored = await store_validated_upload(blank_exam, exam_template_service.TEMPLATE_DIR)
+        version, created = exam_template_service.save_template(db, exam, user, stored, confirmed_outline)
+        response = exam_template_service.describe_template(version)
+        db.commit()
+    except Exception as error:
+        db.rollback()
+        if stored is not None:
+            remove_stored_uploads([stored])
+        if isinstance(error, UploadValidationError):
+            raise HTTPException(error.status_code, error.detail) from error
+        if isinstance(error, exam_template_service.TemplateConflict):
+            raise HTTPException(409, str(error)) from error
+        if isinstance(error, ValidationError):
+            raise HTTPException(422, error.errors(include_context=False, include_input=False, include_url=False)) from error
+        if isinstance(error, ValueError):
+            raise HTTPException(422, str(error)) from error
+        raise
+    if not created:
+        remove_stored_uploads([stored])
+    return response
+
+
+@router.get('/exams/{exam_id}/templates/{template_id}/pdf', response_class=Response,
+            responses={200: {'content': {'application/pdf': {}}}})
+def get_template_pdf(exam_id: str, template_id: str, db: Session = Depends(get_db),
+                     user: User = Depends(require_instructor)):
+    owned_exam(db, user, exam_id)
+    if not exam_template_service.schema_available(db):
+        raise HTTPException(404, 'Exam template not found')
+    version = exam_template_service.get_template_version(db, exam_id, template_id)
+    if not version:
+        raise HTTPException(404, 'Exam template not found')
+    try:
+        template, blank = exam_template_service.load_saved_template(version)
+    except (OSError, ValueError) as error:
+        raise HTTPException(410, 'The blank template PDF could not be verified.') from error
+    if template.institution_id != user.institution_id:
+        raise HTTPException(404, 'Exam template not found')
+    return Response(content=blank, media_type='application/pdf', headers={'X-Content-Type-Options': 'nosniff'})
 
 
 @router.post('/exams/{exam_id}/setup-imports', status_code=202)
@@ -93,7 +154,7 @@ async def upload_setup(exam_id: str, exam_file: UploadFile | None = File(None),
     stored = []
     try:
         stored = await store_validated_batch([file for _, file in uploads], SETUP_DIR)
-        job = ProcessingJob(institution_id=user.institution_id, requested_by=user.id,
+        job = new_processing_job(institution_id=user.institution_id, requested_by=user.id,
             job_type='exam_setup', status='queued', max_attempts=3,
             progress_total=sum(s.page_count for s in stored), progress_message='Waiting for a setup worker',
             payload=dict(exam_id=exam_id, documents=[dict(path=str(s.path.resolve()),

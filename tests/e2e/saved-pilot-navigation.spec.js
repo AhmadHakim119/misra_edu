@@ -44,7 +44,7 @@ test('assessment rows show saved-paper counts and open the matching pilot exam',
   await row.getByRole('link',{name:'Review saved papers'}).click();
   await expect(page.locator('#pilot-year')).toHaveValue('F24');
   await expect(page.locator('#pilot-paper option')).toHaveCount(1);
-  await expect(page.locator('#pilot-status')).toContainText('1 saved papers · 1 answer slots');
+  await expect(page.locator('#pilot-status')).toContainText('Saved papers 1 · Answer slots 1');
   await expect(page.locator('#pilot-paper-summary')).toContainText('F24 synthetic paper');
   expect(state.writes).toEqual([]);
 });

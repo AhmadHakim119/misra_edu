@@ -72,16 +72,17 @@
     for (const item of items) {
       const title = String(item.title || '').trim();
       if (!title || /^verification requested review/i.test(title)) continue;
-      const entry = groups.get(title) || {title, ids: new Set(), reasons: new Set(), actions: new Set(), whole: false};
+      const entry = groups.get(title) || {title, ids: new Set(), reasons: new Set(), actions: new Set(), evidence: new Set(), whole: false};
       if (item.criterion_id) entry.ids.add(item.criterion_id); else entry.whole = true;
       if (item.reason && item.reason !== GENERIC) entry.reasons.add(String(item.reason));
       if (item.action) entry.actions.add(String(item.action));
+      for (const type of root.MisraReview?.evidenceTypes(item) || []) entry.evidence.add(type);
       groups.set(title, entry);
     }
     const broadLimit = Math.max(2, Math.ceil(total * 0.5));
     const specific = [], broad = [];
     for (const g of groups.values()) {
-      const record = {title: g.title, labels: [...g.ids].map(label), count: g.ids.size, whole: g.whole && !g.ids.size, reasons: [...g.reasons], actions: [...g.actions]};
+      const record = {title: g.title, labels: [...g.ids].map(label), count: g.ids.size, whole: g.whole && !g.ids.size, reasons: [...g.reasons], actions: [...g.actions], evidence: [...g.evidence]};
       if (g.ids.size && g.ids.size < broadLimit) { record.ids = [...g.ids]; specific.push(record); } else broad.push(record);
     }
     // A criterion the verifier already explained is not listed a second time because a flag item also names it.
@@ -110,11 +111,12 @@
     const headline = s.reviewed ? 'Recorded concerns · instructor reviewed'
       : s.flagged ? (s.flagged === 1 ? 'One thing needs your check' : `${s.flagged} things need your check`)
         : 'The AI asks you to look over this answer';
+    const evidence = g => g.evidence.length ? `<span class="muted">${g.evidence.map(esc).join(' · ')}</span>` : '';
     const priorityRows = s.priority.map(p => `<li><strong dir="auto">${esc(p.label)}</strong><span dir="auto">${esc(p.text)}</span></li>`)
-      .concat(s.specific.map(g => `<li><strong dir="auto">${esc(g.labels.join(', ') || g.title)}</strong><span dir="auto">${esc(g.title)}${g.reasons[0] ? ` · ${esc(g.reasons[0])}` : ''}</span></li>`)).join('');
+      .concat(s.specific.map(g => `<li><strong dir="auto">${esc(g.labels.join(', ') || g.title)}</strong><span dir="auto">${esc(g.title)}${g.reasons[0] ? ` · ${esc(g.reasons[0])}` : ''}</span>${evidence(g)}</li>`)).join('');
     const sharedNote = s.common.length
       ? `<p class="ai-shared"><strong data-i18n>Applies to ${s.total > 1 ? 'most criteria' : 'this answer'}:</strong> <span dir="auto">${esc(s.common[0].text)}</span></p>` : '';
-    const broadRows = s.broad.map(g => `<li><strong dir="auto">${esc(g.title)}</strong><span class="muted">${g.whole ? 'Whole answer' : `${g.count} of ${s.total} criteria`}</span>${g.reasons[0] ? `<span dir="auto">${esc(g.reasons[0])}</span>` : ''}${g.actions[0] ? `<span class="ai-action" dir="auto">${esc(g.actions[0])}</span>` : ''}</li>`).join('');
+    const broadRows = s.broad.map(g => `<li><strong dir="auto">${esc(g.title)}</strong><span class="muted">${g.whole ? 'Whole answer' : `${g.count} of ${s.total} criteria`}</span>${g.reasons[0] ? `<span dir="auto">${esc(g.reasons[0])}</span>` : ''}${g.actions[0] ? `<span class="ai-action" dir="auto">${esc(g.actions[0])}</span>` : ''}${evidence(g)}</li>`).join('');
     const contextRows = s.context.map(c => `<li><strong dir="auto">${esc(c.label)}</strong><span dir="auto">${esc(c.text)}</span></li>`).join('');
     const extraCommon = s.common.slice(1).map(c => `<li><span dir="auto">${esc(c.text)}</span><span class="muted">${c.count} criteria</span></li>`).join('');
     const more = broadRows || contextRows || extraCommon

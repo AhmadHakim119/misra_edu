@@ -3,19 +3,23 @@ import base64
 import asyncio
 import io
 import json
+import logging
 import os
 import re
+import threading
 from time import perf_counter
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
 import urllib.request
 
 from PIL import Image
-from services.free_model_gateway import DEFAULT_FREE_MODEL, FreeCompletion, complete_routed
+from services.free_model_gateway import DEFAULT_FREE_MODEL, DEFAULT_OPENROUTER_MODEL, FreeCompletion, complete_openrouter, complete_routed
 from services.gemini_client import DEFAULT_MODEL, generate as gemini_generate
 from services.openrouter_client import OpenRouterError
 
 PROFILE_SUPPORT_VERSION = 8
+logger = logging.getLogger(__name__)
+_local_model_lock = threading.Lock()
 
 
 class LocalInferenceError(OpenRouterError):
@@ -26,24 +30,43 @@ class LocalInferenceInputError(ValueError):
     """Local inference cannot accept the approved evidence for this request."""
 
 
-def _cuda_runner_failed(error):
-    if not isinstance(error, HTTPError) or error.code != 500:
-        return False
+class LocalInferenceCapacityError(LocalInferenceError):
+    """Ollama could not fit a complete grading request or response."""
+
+
+class LocalInferenceContextError(LocalInferenceInputError, LocalInferenceCapacityError):
+    """Input exceeds a native Ollama request limit."""
+
+
+def _ollama_error_kind(error):
+    if error.code == 413:
+        return 'context'
+    if error.code not in (400, 500):
+        return None
     try:
         detail = json.loads(error.read(4096)).get('error', '')
-        return isinstance(detail, str) and bool(re.search(
-            r'CUDA error|runner.*(?:0xc0000409|3221226505)|server process has terminated:.*0xc0000409',
-            detail, re.IGNORECASE))
     except (ValueError, AttributeError, OSError):
-        return False
-    finally:
-        error.close()
+        return None
+    if not isinstance(detail, str):
+        return None
+    if re.search(r'(?:exceeds|too long).*context|context.*(?:exceeds|too long)', detail, re.I):
+        return 'context'
+    if error.code == 500 and re.search(r'\btoken repeat limit reached\b', detail, re.I):
+        return 'repeat_limit'
+    if error.code == 500 and re.search(
+        r'CUDA error|runner.*(?:0xc0000409|3221226505)|server process has terminated:.*0xc0000409',
+        detail, re.I,
+    ):
+        return 'cuda'
+    return None
 
 
 def configuration(task):
     from services.inference_profiles import active_profile
     profile = active_profile()
-    if profile and task in profile['tasks']:
+    if profile:
+        if task not in profile['tasks']:
+            raise ValueError('The saved inference profile has no route for this task.')
         return dict(profile['tasks'][task])
     inherited = os.getenv('GRADING_PROVIDER', os.getenv('MISRA_AI_PROVIDER', 'gemini')) if task == 'verification' else os.getenv('MISRA_AI_PROVIDER', 'gemini')
     provider = os.getenv(f'{task.upper()}_PROVIDER', inherited)
@@ -51,7 +74,8 @@ def configuration(task):
     if not model:
         model = (os.getenv('LOCAL_AI_MODEL', '') if provider == 'local' else
                  os.getenv('OPENROUTER_GRADING_MODEL', DEFAULT_FREE_MODEL)
-                 if provider == 'openrouter_free' else DEFAULT_MODEL)
+                 if provider == 'openrouter_free' else
+                 os.getenv('OPENROUTER_MODEL', DEFAULT_OPENROUTER_MODEL) if provider == 'openrouter' else DEFAULT_MODEL)
     return {'provider': provider, 'model': model}
 
 
@@ -61,6 +85,30 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def _ollama_json(path, *, body=None, timeout=3):
+    """Serialize local chat calls so one GPU runs one model at a time."""
+    if path != '/api/chat':
+        return _ollama_json_unlocked(path, body=body, timeout=timeout)
+    from services.grading_control import check_grading_active
+
+    deadline = perf_counter() + timeout
+    while True:
+        check_grading_active()
+        remaining = deadline - perf_counter()
+        if remaining <= 0:
+            raise TimeoutError()
+        if _local_model_lock.acquire(timeout=min(remaining, .25)):
+            break
+    try:
+        check_grading_active()
+        remaining = deadline - perf_counter()
+        if remaining <= 0:
+            raise TimeoutError()
+        return _ollama_json_unlocked(path, body=body, timeout=remaining)
+    finally:
+        _local_model_lock.release()
+
+
+def _ollama_json_unlocked(path, *, body=None, timeout=3):
     """No proxy, redirects or unbounded responses for local evidence transport."""
     from services.inference_profiles import active_profile, local_profile
     from services.grading_control import grading_checkpoint
@@ -95,6 +143,8 @@ async def _cancellable_ollama_chat(url, body, timeout, *, check_interval=.75):
                         data.extend(chunk)
                     if response.is_error or response.is_redirect:
                         raise HTTPError(url, response.status_code, response.reason_phrase, {}, io.BytesIO(data))
+                    if body.get('stream'):
+                        return _ollama_stream_result(url, data, body['model'])
                     return json.loads(data)
         except httpx.TimeoutException as error:
             raise TimeoutError() from error
@@ -102,7 +152,7 @@ async def _cancellable_ollama_chat(url, body, timeout, *, check_interval=.75):
             raise OSError('Local inference connection failed.') from error
 
     check_grading_active()
-    request = asyncio.create_task(receive())
+    request = asyncio.create_task(asyncio.wait_for(receive(), timeout=timeout))
     try:
         while not (await asyncio.wait((request,), timeout=check_interval))[0]:
             check_grading_active()
@@ -114,95 +164,207 @@ async def _cancellable_ollama_chat(url, body, timeout, *, check_interval=.75):
         await asyncio.gather(request, return_exceptions=True)
 
 
-def _encode_local_image(item, count, total_bytes):
-    with io.BytesIO() as buffer:
-        item.convert('RGB').save(buffer, format='PNG')
+def _ollama_stream_result(url, data, model):
+    text = []
+    final = None
+    for line in data.splitlines():
+        if not line.strip():
+            continue
+        frame = json.loads(line)
+        if isinstance(frame, dict) and 'error' in frame:
+            raise HTTPError(url, 500, 'Local model stream failed', {}, io.BytesIO(line))
+        message = frame.get('message') if isinstance(frame, dict) else None
+        if (final is not None or not isinstance(message, dict) or frame.get('model') != model
+                or message.get('tool_calls') or not isinstance(message.get('content'), str)):
+            raise ValueError('Invalid local response frame.')
+        text.append(message['content'])
+        if frame.get('done') is True:
+            final = frame
+    if final is None:
+        raise ValueError('Local response ended without a final frame.')
+    final['message']['content'] = ''.join(text)
+    return final
+
+
+def _encode_local_image(item, count, total_bytes, max_side=None):
+    with item.convert('RGB') as image, io.BytesIO() as buffer:
+        if max_side:
+            image.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
+        image.save(buffer, format='PNG')
         total_bytes += buffer.tell()
         if count > 30 or buffer.tell() > 16*1024*1024 or total_bytes > 32*1024*1024:
             raise LocalInferenceInputError('Inference images exceed the configured evidence limits.')
-        return base64.b64encode(buffer.getvalue()).decode('ascii'), total_bytes
+        return base64.b64encode(buffer.getvalue()).decode('ascii'), total_bytes, image.size
 
 
-def _ollama_completion(contents, model, *, vision=False, response_schema=None, json_mode=True):
-    from services.inference_profiles import active_profile, TEXT_ONLY_IMAGE_ERROR, use_vision_cpu, vision_cpu_only
+def _local_hardware_settings():
+    from services.inference_profiles import local_hardware_settings
+
+    try:
+        return local_hardware_settings()
+    except ValueError as error:
+        raise LocalInferenceInputError(str(error)) from None
+
+
+def _ollama_completion(contents, model, *, vision=False, response_schema=None, json_mode=True,
+                       local_context_limit=None, compact_text=False, page_ocr=False):
+    from services.inference_profiles import (
+        TEXT_ONLY_IMAGE_ERROR, VISION_PROFILE, active_profile, use_vision_cpu, vision_cpu_only,
+    )
+    settings = _local_hardware_settings()
     profile = active_profile()
     items = [contents] if isinstance(contents, str) else list(contents)
     text_parts = []
     images = []
+    image_sizes = []
     total_bytes = 0
     for item in items:
         if isinstance(item, str):
             text_parts.append(item)
         elif vision and isinstance(item, Image.Image):
-            encoded, total_bytes = _encode_local_image(item, len(images) + 1, total_bytes)
+            encoded, total_bytes, size = _encode_local_image(item, len(images) + 1, total_bytes, settings['image_max_side'])
             images.append(encoded)
+            image_sizes.append(size)
         elif vision:
             raise LocalInferenceInputError('Unsupported inference input.')
         else:
             raise LocalInferenceInputError(TEXT_ONLY_IMAGE_ERROR)
     prompt = '\n'.join(text_parts)
     prompt_bytes = len(prompt.encode('utf-8'))
-    # The text-only path retains its byte guard. Vision uses Ollama's token
-    # budget with truncation disabled for the combined text and image input.
-    if not vision and prompt_bytes > profile['context_tokens'] - profile['max_output_tokens'] - 1024:
-        raise LocalInferenceInputError('This grading package exceeds the local context budget. Use a configured model with sufficient context; the evidence was not truncated.')
-    context_tokens = profile['context_tokens']
-    if vision and len(images) <= 1 and prompt_bytes <= 20 * 1024:
-        # Smaller single-page requests need less KV-cache memory on local GPUs.
-        # Truncation is disabled below, so oversized inputs fail intact.
-        context_tokens = min(context_tokens, 16384)
+    # num_ctx is fixed per model role so Ollama does not reload between calls.
+    shared_vision_model = profile['tasks'].get('vision_grading', {}).get('model') == model
+    if profile['id'] == VISION_PROFILE:
+        shared_vision_model = profile['tasks']['grading']['model'] == model
+    context_tokens = settings['vision_num_ctx'] if vision or shared_vision_model else settings['text_num_ctx']
+    output_tokens = min(8192, context_tokens // 4)
+    slots = (response_schema or {}).get('properties', {}).get('criteria_scores', {}).get('properties', {})
+    if compact_text and len(slots) >= 6:
+        output_tokens = min(8192, context_tokens // 2)
+    if local_context_limit is not None:
+        # Recovery reads cap only the output; the KV context stays fixed.
+        output_tokens = min(output_tokens, max(1, local_context_limit // 4))
+    if not vision and prompt_bytes > context_tokens * 4:
+        error_type = LocalInferenceContextError if compact_text else LocalInferenceInputError
+        raise error_type(
+            f'This grading package exceeds the local request size limit at num_ctx={context_tokens} (model={model}). '
+            'Review the evidence or configure sufficient local context.'
+        )
     message = {'role': 'user', 'content': prompt}
     if images:
         message['images'] = images
-    body = {'model': model, 'messages': [message], 'stream': False, 'think': False,
+    from services.grading_control import check_grading_active, grading_checkpoint
+    body = {'model': model, 'messages': [message], 'stream': compact_text and bool(grading_checkpoint.get()), 'think': False,
+        'keep_alive': settings['keep_alive'],
         'options': {'temperature': 0, 'seed': 42, 'num_ctx': context_tokens,
-                    'num_predict': profile['max_output_tokens']}}
+                    'num_predict': output_tokens}}
     if response_schema is not None or json_mode:
         body['format'] = response_schema if response_schema is not None else 'json'
-    if vision:
-        body.update(truncate=False, shift=False)
-        if vision_cpu_only():
-            body['options']['num_gpu'] = 0
+    body.update(truncate=False, shift=False)
+    timeout_seconds = settings['timeout_seconds']
     started = perf_counter()
-    from services.grading_control import check_grading_active
-    try:
+    deadline = started + timeout_seconds
+    capacity_retry = None
+    can_expand_output = (compact_text or page_ocr) and local_context_limit is None
+
+    def send(request):
+        check_grading_active()
+        remaining = deadline - perf_counter()
+        if remaining <= 0:
+            raise TimeoutError()
+        if vision and vision_cpu_only():
+            request = {**request, 'options': {**request['options'], 'num_gpu': 0}}
         try:
-            payload = _ollama_json('/api/chat', body=body, timeout=900 if vision else 180)
+            return _ollama_json('/api/chat', body=request, timeout=remaining)
         except HTTPError as error:
-            gpu_failed = _cuda_runner_failed(error)
-            if not vision or vision_cpu_only() or not gpu_failed:
-                raise
-            check_grading_active()
-            use_vision_cpu()
-            body = {**body, 'options': {**body['options'], 'num_gpu': 0}}
-            payload = _ollama_json('/api/chat', body=body, timeout=900)
+            kind = _ollama_error_kind(error)
+            if kind == 'repeat_limit':
+                error.close()
+                raise LocalInferenceCapacityError('Ollama stopped a repetitive response before completion.') from None
+            if kind == 'context':
+                error.close()
+                error_type = LocalInferenceContextError if compact_text or page_ocr else LocalInferenceInputError
+                raise error_type(
+                    f'Ollama rejected the input at num_ctx={context_tokens} (model={model}). '
+                    'The evidence was not truncated. Review the evidence or configure sufficient local context.'
+                ) from None
+            if vision and not vision_cpu_only() and kind == 'cuda':
+                error.close()
+                check_grading_active()
+                use_vision_cpu()
+                return send(request)
+            raise
+
+    def truncated(reply):
+        return (isinstance(reply, dict) and reply.get('model') == model and reply.get('done') is True
+                and reply.get('done_reason') == 'length' and isinstance(reply.get('message'), dict)
+                and not reply['message'].get('tool_calls'))
+
+    logger.info('Local Ollama start model=%s num_ctx=%s num_predict=%s vision=%s image_sizes=%s timeout=%ss',
+                model, context_tokens, output_tokens, vision, image_sizes, timeout_seconds)
+    try:
+        payload = send(body)
+        if can_expand_output and truncated(payload):
+            prompt_count, output_count = payload.get('prompt_eval_count'), payload.get('eval_count')
+            if type(prompt_count) is int and prompt_count > 0 and type(output_count) is int and output_count == output_tokens:
+                larger_budget = min(8192, context_tokens // 2, context_tokens - prompt_count)
+                if larger_budget > output_tokens:
+                    logger.info('Retrying local completion once model=%s num_ctx=%s num_predict=%s -> %s',
+                                model, context_tokens, output_tokens, larger_budget)
+                    capacity_retry = {'prompt_tokens': prompt_count, 'completion_tokens': output_count,
+                                      'initial_output_limit': output_tokens, 'retry_output_limit': larger_budget}
+                    output_tokens = larger_budget
+                    payload = send({**body, 'options': {**body['options'], 'num_predict': output_tokens}})
     except HTTPError as error:
         error.close()
+        elapsed = perf_counter() - started
+        logger.warning('Local Ollama error model=%s num_ctx=%s elapsed=%.1fs http=%s',
+                       model, context_tokens, elapsed, error.code)
         reason = (f'Model {model} is unavailable. Check the installed models in Ollama.' if error.code == 404
                   else f'Ollama returned HTTP {error.code}. Check the local Ollama server log.')
         if vision and vision_cpu_only():
             reason = 'Ollama could not complete the CPU attempt after the vision GPU runner failed. Check the local Ollama server log.'
         raise LocalInferenceError(reason) from None
     except TimeoutError:
-        raise LocalInferenceError('Ollama timed out. Check local model performance before retrying.') from None
+        elapsed = perf_counter() - started
+        logger.warning('Local Ollama timeout model=%s num_ctx=%s elapsed=%.1fs',
+                       model, context_tokens, elapsed)
+        if capacity_retry:
+            raise LocalInferenceCapacityError('Ollama ran out of time while retrying the incomplete response.') from None
+        raise LocalInferenceError(
+            f'Ollama timed out after {elapsed:.0f}s (model={model}, num_ctx={context_tokens}). '
+            'Check local model performance before retrying.') from None
     except (OSError, URLError):
         raise LocalInferenceError('Cannot reach Ollama. Start the local Ollama server and check the selected models before retrying.') from None
+    except (LocalInferenceInputError, LocalInferenceCapacityError):
+        raise
     except (ValueError, TypeError):
         raise LocalInferenceError('Ollama returned an unreadable response. Check the local Ollama server log.') from None
     message = payload.get('message') if isinstance(payload, dict) else None
     text = message.get('content') if isinstance(message, dict) else None
-    if isinstance(payload, dict) and payload.get('done_reason') == 'length':
-        raise LocalInferenceError('Ollama reached the output limit before finishing. The incomplete response was rejected.')
+    if truncated(payload):
+        prompt_count, output_count = payload.get('prompt_eval_count'), payload.get('eval_count')
+        logger.warning('Local Ollama output incomplete model=%s num_ctx=%s num_predict=%s prompt_tokens=%s completion_tokens=%s',
+                       model, context_tokens, output_tokens, prompt_count, output_count)
+        error_type = LocalInferenceCapacityError if compact_text or page_ocr or local_context_limit is not None else LocalInferenceError
+        if (type(prompt_count) is int and type(output_count) is int and 0 <= output_count <= output_tokens
+                and prompt_count + output_count >= context_tokens):
+            raise error_type('The page and transcription filled Ollama’s context.' if page_ocr else
+                             'The evidence and grading response filled Ollama’s context. No proposal was saved from this request.')
+        raise error_type('Ollama reached the output limit before finishing. The incomplete response was rejected.')
     if (not isinstance(payload, dict) or payload.get('model') != model or payload.get('done') is not True
             or payload.get('done_reason') != 'stop' or not isinstance(message, dict) or message.get('tool_calls')
             or not isinstance(text, str) or not text.strip()):
         raise LocalInferenceError('Ollama returned an incomplete or mismatched response. Check the local Ollama server log.')
+    logger.info('Local Ollama done model=%s num_ctx=%s elapsed=%.1fs prompt_tokens=%s completion_tokens=%s',
+                model, context_tokens, perf_counter() - started,
+                payload.get('prompt_eval_count'), payload.get('eval_count'))
     return FreeCompletion(text, {'provider': 'local', 'model': model,
         'inference_profile': profile['id'],
         'cpu_vision': vision and vision_cpu_only(),
         'transport': 'ollama', 'image_count': len(images), 'latency_ms': round((perf_counter()-started)*1000),
         'reported_cost_usd': None, 'prompt_tokens': payload.get('prompt_eval_count'),
-        'completion_tokens': payload.get('eval_count'), 'context_tokens': context_tokens})
+        'completion_tokens': payload.get('eval_count'), 'context_tokens': context_tokens,
+        **({'capacity_retry': capacity_retry} if capacity_retry else {})})
 
 
 def verification_enabled():
@@ -211,8 +373,10 @@ def verification_enabled():
     return bool(profile['verification_enabled']) if profile else os.getenv('VERIFICATION_ENABLED', 'true').lower() == 'true'
 
 
-def _local_completion(contents, model):
-    endpoint = os.getenv('LOCAL_AI_BASE_URL', 'http://127.0.0.1:11434/v1').rstrip('/')
+def _local_completion(contents, model, profile=None):
+    settings = _local_hardware_settings()
+    endpoint = (profile['local_base_url'] + '/v1' if profile else
+                os.getenv('LOCAL_AI_BASE_URL', 'http://127.0.0.1:11434/v1').rstrip('/'))
     url = urlparse(endpoint)
     if url.scheme not in {'http', 'https'} or url.hostname not in {'localhost', '127.0.0.1', '::1'} or url.username or url.password or url.query or url.fragment:
         raise ValueError('LOCAL_AI_BASE_URL must name a loopback inference server.')
@@ -225,11 +389,12 @@ def _local_completion(contents, model):
             parts.append({'type': 'text', 'text': item})
         elif isinstance(item, Image.Image):
             count += 1
-            encoded, total_bytes = _encode_local_image(item, count, total_bytes)
+            encoded, total_bytes, _ = _encode_local_image(item, count, total_bytes, settings['image_max_side'])
             parts.append({'type': 'image_url', 'image_url': {'url': 'data:image/png;base64,' + encoded}})
         else:
             raise ValueError('Unsupported inference input.')
-    if count and os.getenv('LOCAL_AI_VISION', 'false').lower() != 'true':
+    vision = profile['local_vision'] if profile else os.getenv('LOCAL_AI_VISION', 'false').lower() == 'true'
+    if count and not vision:
         raise ValueError('Set LOCAL_AI_VISION=true only for an installed vision model. Images cannot be dropped.')
     body = {'model': model, 'messages': [{'role':'user', 'content':parts}],
             'temperature':0, 'max_tokens':8192, 'stream':False, 'response_format':{'type':'json_object'}}
@@ -237,7 +402,8 @@ def _local_completion(contents, model):
                                      headers={'Content-Type':'application/json'}, method='POST')
     started = perf_counter()
     try:
-        with urllib.request.urlopen(request, timeout=120) as response:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+        with opener.open(request, timeout=settings['timeout_seconds']) as response:
             payload = json.load(response)
         choice = payload['choices'][0]
         if choice.get('finish_reason') not in {'stop', 'end_turn'}:
@@ -253,39 +419,48 @@ def _local_completion(contents, model):
         'prompt_tokens':usage.get('prompt_tokens'), 'completion_tokens':usage.get('completion_tokens')})
 
 
-def complete(contents, task='grading', json_mode=True, *, response_schema: dict | None = None, exclude_models=()):
+def complete(contents, task='grading', json_mode=True, *, response_schema: dict | None = None, exclude_models=(),
+             local_context_limit: int | None = None):
     from services.grading_control import check_grading_active
     check_grading_active()
-    result = _complete(contents, task, json_mode, response_schema, exclude_models)
+    result = _complete(contents, task, json_mode, response_schema, exclude_models, local_context_limit)
     check_grading_active()
     return result
 
 
-def _complete(contents, task, json_mode, response_schema, exclude_models):
+def _complete(contents, task, json_mode, response_schema, exclude_models, local_context_limit=None):
     config = configuration(task)
     if config['provider'] == 'openrouter_free':
         return complete_routed(contents, model=config['model'], response_schema=response_schema,
                                exclude_models=exclude_models)
+    if config['provider'] == 'openrouter':
+        return complete_openrouter(contents, model=config['model'], response_schema=response_schema)
     if config['provider'] == 'local':
-        from services.inference_profiles import FULL_LOCAL_PROFILE, VISION_MODEL, active_profile
+        from services.inference_profiles import CONFIGURED_PROFILE, FULL_LOCAL_PROFILE, VISION_PROFILE, active_profile
         profile = active_profile()
-        if profile:
-            if profile['id'] == FULL_LOCAL_PROFILE and task in {'grading', 'verification'} and not isinstance(contents, str):
-                contents = list(contents)
-                if any(isinstance(item, Image.Image) for item in contents):
-                    config = profile['tasks']['vision_grading']
-            vision = config['model'] == VISION_MODEL
+        if profile and profile['id'] != CONFIGURED_PROFILE:
+            grading_task = task in {'grading', 'verification'}
+            vision = profile['id'] == VISION_PROFILE and grading_task
+            if profile['id'] == FULL_LOCAL_PROFILE:
+                vision = task == 'ocr'
+                if grading_task and not isinstance(contents, str):
+                    contents = list(contents)
+                    if any(isinstance(item, Image.Image) for item in contents):
+                        config = profile['tasks']['vision_grading']
+                        vision = True
             return _ollama_completion(contents, config['model'], vision=vision,
-                response_schema=response_schema if vision or task in {'grading', 'setup'} else None,
-                json_mode=json_mode if task == 'ocr' else True)
-        return _local_completion(contents, config['model'])
+                response_schema=response_schema if vision or grading_task or task == 'setup' else None,
+                json_mode=json_mode if task == 'ocr' else True, local_context_limit=local_context_limit,
+                compact_text=grading_task, page_ocr=task == 'ocr' and response_schema is not None)
+        return _local_completion(contents, config['model'], profile) if profile else _local_completion(contents, config['model'])
     if config['provider'] == 'gemini':
         return FreeCompletion(gemini_generate(contents, model=config['model'], json_mode=json_mode), config)
-    raise ValueError(f'Unsupported {task} provider. Select gemini, openrouter_free or local.')
+    raise ValueError(f'Unsupported {task} provider. Select gemini, openrouter, openrouter_free or local.')
 
 
-def generate_ocr(contents, json_mode=False, **kwargs):
-    return complete(contents, task='ocr', json_mode=json_mode).text
+def generate_ocr(contents, json_mode=False, *, local_context_limit: int | None = None, response_schema=None, **kwargs):
+    return complete(contents, task='ocr', json_mode=json_mode, local_context_limit=local_context_limit,
+                    response_schema=response_schema).text
 
 
 def generate_setup(contents, json_mode=False, *, response_schema=None, **kwargs):

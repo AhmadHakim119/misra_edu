@@ -12,6 +12,7 @@ module.exports = defineConfig({
   retries: process.env.CI ? 2 : 0,
   reporter: [['list'], ['html', { open: 'never' }]],
   use: {
+    ...(process.env.MISRA_TEST_BROWSER_CHANNEL ? {channel: process.env.MISRA_TEST_BROWSER_CHANNEL} : {}),
     baseURL: 'http://127.0.0.1:4173',
     trace: 'on-first-retry',
     screenshot: 'only-on-failure',

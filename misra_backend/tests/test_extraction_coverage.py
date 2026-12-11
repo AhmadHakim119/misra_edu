@@ -103,6 +103,30 @@ class CoverageTests(unittest.TestCase):
         package,*_ = build_grading_package(self.db.query(Answer).one(),self.q,self.db,"text_only")
         self.assertEqual(package["extraction_coverage"]["inventory_version"],2)
 
+    def test_capacity_limited_page_keeps_other_extraction_and_requires_original_review(self):
+        from services.inference_service import LocalInferenceCapacityError
+
+        page = OCRPageResult(page_language='en', identity_legibility='not_found', segments=[
+            OCRSegment(question_number='1',text='W = Fd',language='en',legibility='clear',has_math=False,bounding_box=BOX)],
+            answer_regions=[{'bounding_box':BOX,'segment_indices':[0]}],coverage_reported_complete=True)
+        with patch('services.ocr_service._split_pdf',return_value=[b'first',b'second']), \
+                patch('services.ocr_service.extract_page', side_effect=[page,LocalInferenceCapacityError('synthetic limit')]):
+            process_submission('s',self.db)
+        report = build_extraction_review('s',self.db)
+        self.assertEqual(self.db.query(AnswerSource).one().extracted_text,'W = Fd')
+        self.assertEqual(report['coverage']['issues'][0]['code'],'ocr_capacity_page_requires_review')
+        self.assertFalse(report['readiness']['bulk_grading_allowed'])
+
+        segment = RecoverySegmentInput(question_number='1',text='The work is 12 J.',bounding_box=BOX)
+        with patch.dict(os.environ,{'RECOVERY_SIGNING_KEY':'synthetic-signing-key'}):
+            signature = _sign_preview('s',1,['1'],[segment.model_dump()])
+            report = confirm_page_recovery('s',1,['1'],[segment],signature,self.db)
+            self.assertFalse(report['readiness']['bulk_grading_allowed'])
+            report = confirm_page_recovery('s',1,['1'],[segment],signature,self.db,capacity_page_reviewed=True)
+            self.assertTrue(report['readiness']['bulk_grading_allowed'])
+            self.assertEqual(report['coverage']['status'],'unverified')
+            self.assertEqual(self.db.query(AnswerSource).count(),2)
+
     def test_server_mapping_flags_do_not_move_conflicting_fragments(self):
         second = Question(id='q2', institution_id='i', exam_id='e', question_number='2',
             question_text='Explain energy', max_score=2, rubric_json=self.rubric, order_index=1)
@@ -211,6 +235,24 @@ class CoverageTests(unittest.TestCase):
              patch.dict(os.environ,{"RECOVERY_SIGNING_KEY":"synthetic-signing-key"}):
             preview = preview_page_recovery("s",0,["1"],self.db)
         self.assertEqual([item["text"] for item in preview["segments"]],["F = 12 N"])
+
+    def test_drawn_box_is_signed_as_the_recovered_segments_page_location(self):
+        from schemas.ocr_evidence import NormalizedBoundingBox
+
+        missing = dict(BOX, y=.6)
+        self.extract([{"bounding_box":BOX,"segment_indices":[0]},
+                      {"bounding_box":missing,"segment_indices":[]}])
+        drawn_box = NormalizedBoundingBox(**missing)
+        proposal = RecoveryPageResult(segments=[RecoverySegmentInput(question_number="1", text="F = 12 N")])
+        with patch("services.page_recovery_service.load_submission_page_bytes", return_value=b"synthetic"), \
+             patch("services.page_recovery_service.extract_recovery_page", return_value=proposal) as extract, \
+             patch.dict(os.environ, {"RECOVERY_SIGNING_KEY":"synthetic-signing-key"}):
+            preview = preview_page_recovery("s", 0, ["1"], self.db, bounding_box=drawn_box)
+            extract.assert_called_once_with(b"synthetic", ["1"], bounding_box=drawn_box)
+            self.assertEqual(preview["segments"][0]["bounding_box"], missing)
+            segments = [RecoverySegmentInput.model_validate(row) for row in preview["segments"]]
+            confirmed = confirm_page_recovery("s", 0, ["1"], segments, preview["preview_signature"], self.db)
+        self.assertEqual(confirmed["recovery"]["created_source_count"], 1)
 
     def test_explicit_exclusion_preserves_provenance_and_clears_region(self):
         from services.extraction_review_service import bulk_resolve_segments

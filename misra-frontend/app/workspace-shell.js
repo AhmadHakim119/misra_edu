@@ -149,10 +149,20 @@
 
   function createPage() {
     const controller = new AbortController();
-    const timers = new Set(), guards = [];
+    const timers = new Set(), guards = [], readers = new Map();
     const signal = controller.signal;
     return {
       signal,
+      observeRead(name, handler) {
+        const handlers = readers.get(name) || [];
+        handlers.push(handler);
+        readers.set(name, handlers);
+      },
+      notifyRead(name, result) {
+        for (const handler of readers.get(name) || []) {
+          try { handler(result); } catch (_) { /* advisory panel only */ }
+        }
+      },
       listen(target, type, listener, options) {
         const settings = typeof options === 'boolean' ? {capture: options} : options;
         target.addEventListener(type, listener, {...settings, signal});
@@ -227,8 +237,8 @@
     indicator.hidden = !target || target.hidden;
     if (indicator.hidden) return;
     const region = nav.getBoundingClientRect(), link = target.getBoundingClientRect();
-    indicator.style.setProperty('--selection-x', `${link.left - region.left}px`);
-    indicator.style.setProperty('--selection-y', `${link.top - region.top}px`);
+    indicator.style.setProperty('--selection-x', `${link.left - region.left + nav.scrollLeft}px`);
+    indicator.style.setProperty('--selection-y', `${link.top - region.top + nav.scrollTop}px`);
     indicator.style.width = `${link.width}px`;
     indicator.style.height = `${link.height}px`;
   }
@@ -303,7 +313,11 @@
         const value = target[property];
         return typeof value === 'function' ? (...args) => {
           if (owner.signal.aborted) return;
-          return owner.result(value.apply(target, args));
+          const result = owner.result(value.apply(target, args));
+          return typeof result?.then === 'function' ? result.then(data => {
+            owner.notifyRead(property, data);
+            return data;
+          }) : result;
         } : value;
       }
     });
@@ -314,13 +328,24 @@
   const scriptKey = source => source.split('?')[0];
   const isStableStyle = source => stableStyles.has(new URL(scriptKey(source), appRoot).href);
   const usedScripts = new Set(['workspace-shell.js']);
+  const styleLoads = new WeakMap();
   document.addEventListener('DOMContentLoaded', async () => {
-    await window.MisraWorkspace.mounting;
-    for (const source of ['../js/app.js', '../js/api.js', 'locale.js']) {
-      if (document.head.querySelector(`script[src^="${source}"]`)) usedScripts.add(source);
+    try {
+      if (document.head.querySelector('script[src^="workspace-loader.js"]') && !window.MisraWorkspace.mounting) {
+        await loadScript('workspace-loader.js');
+      }
+      await window.MisraWorkspace.mounting;
+      await addStyles(document);
+      for (const source of stableScripts) {
+        if (document.head.querySelector(`script[src^="${source}"]`)) usedScripts.add(source);
+      }
+      refreshThemeLabel();
+      positionSelection();
+    } catch (error) {
+      showLoadError(error.message);
+    } finally {
+      booting = false;
     }
-    refreshThemeLabel();
-    booting = false;
   }, {once: true});
 
   function assertLocalAsset(source, extension) {
@@ -343,10 +368,9 @@
     const key = scriptKey(source);
     if (stableScripts.has(key) && usedScripts.has(key)) return;
     const canonical = assertLocalAsset(source, '.js');
-    const address = assetRetries.has(canonical.href) ? assetURL(source, '.js').href : source;
     for (let attempt = 0; attempt < 2; attempt++) {
       const script = document.createElement('script');
-      script.src = address;
+      script.src = assetURL(source, '.js').href;
       if (!stableScripts.has(key)) script.dataset.workspaceScript = '';
       try {
         await new Promise((resolve, reject) => {
@@ -359,6 +383,7 @@
       } catch (error) {
         script.remove();
         if (owner.signal.aborted || attempt) throw error;
+        assetRetries.set(canonical.href, (assetRetries.get(canonical.href) || 0) + 1);
         await new Promise(resolve => setTimeout(resolve, 200));
       } finally {
         script.onload = script.onerror = null;
@@ -366,21 +391,57 @@
     }
   }
 
-  function addStyles(source) {
-    for (const link of source.head.querySelectorAll('link[rel="stylesheet"][href]')) {
-      const href = link.getAttribute('href');
-      const key = scriptKey(href);
-      const font = href.startsWith('https://fonts.googleapis.com/css2?');
-      const url = font ? new URL(href) : assetURL(href, '.css');
-      if ([...document.styleSheets].some(sheet => sheet.href && scriptKey(sheet.href) === scriptKey(url.href))
-          || [...document.head.querySelectorAll('link[rel="stylesheet"]')].some(sheet => sheet.href === url.href)) continue;
-      const stylesheet = document.createElement('link');
-      stylesheet.rel = 'stylesheet';
-      stylesheet.href = url.href;
-      if (!font && !isStableStyle(key)) stylesheet.dataset.workspaceStyle = '';
-      // Route styles load before the persistent teacher overrides on every path.
-      document.head.insertBefore(stylesheet, document.getElementById('teacher-ui-styles'));
+  function watchStyle(link) {
+    if (link.sheet) return Promise.resolve();
+    if (!styleLoads.has(link)) {
+      styleLoads.set(link, new Promise((resolve, reject) => {
+        function finish(error) {
+          clearTimeout(timeout);
+          link.removeEventListener('load', loaded);
+          link.removeEventListener('error', failed);
+          if (error) reject(error);
+          else resolve();
+        }
+        const loaded = () => finish();
+        const failed = () => finish(Error('The workspace styles could not load. Refresh to retry.'));
+        const timeout = setTimeout(failed, 8000);
+        link.addEventListener('load', loaded, {once: true});
+        link.addEventListener('error', failed, {once: true});
+      }));
     }
+    return styleLoads.get(link);
+  }
+
+  async function addStyle(source) {
+    const font = source.startsWith('https://fonts.googleapis.com/css2?');
+    const canonical = font ? new URL(source) : assertLocalAsset(source, '.css');
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const url = font ? canonical : assetURL(source, '.css');
+      const links = [...document.head.querySelectorAll('link[rel="stylesheet"]')];
+      let link = links.find(candidate => scriptKey(candidate.href) === scriptKey(url.href));
+      if (!link) {
+        link = document.createElement('link');
+        link.rel = 'stylesheet';
+        link.href = url.href;
+        if (!font && !isStableStyle(source)) link.dataset.workspaceStyle = '';
+        if (isStableStyle(source) && canonical.pathname.endsWith('/teacher-ui.css')) link.id = 'teacher-ui-styles';
+        document.head.insertBefore(link, document.getElementById('teacher-ui-styles'));
+      }
+      if (font) return;
+      try {
+        await watchStyle(link);
+        return;
+      } catch (error) {
+        if (attempt) throw error;
+        link.remove();
+        assetRetries.set(canonical.href, (assetRetries.get(canonical.href) || 0) + 1);
+      }
+    }
+  }
+
+  function addStyles(source) {
+    const urls = [...source.head.querySelectorAll('link[rel="stylesheet"][href]')].map(link => link.getAttribute('href'));
+    return Promise.all([...new Set(urls)].map(addStyle));
   }
 
   for (const link of document.head.querySelectorAll('link[rel="stylesheet"]')) {
@@ -569,7 +630,7 @@
     announce('');
     preparedTemplate = template;
     try {
-      addStyles(source);
+      await addStyles(source);
       for (const node of source.head.querySelectorAll('script[src]')) {
         await loadScript(node.getAttribute('src'));
         if (node.getAttribute('src') === 'workspace-loader.js') await window.MisraWorkspace.mounting;

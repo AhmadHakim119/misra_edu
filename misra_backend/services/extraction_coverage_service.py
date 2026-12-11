@@ -67,6 +67,7 @@ def save_inventory(
     db: Session, submission: Submission, pages: list[OCRPageResult],
     mapping: dict[tuple[int, int], MappingDecision], file_bytes: bytes,
     is_cover_mark: Callable[[OCRSegment, OCRPageResult, int, int], bool],
+    *, capacity_limited_pages: set[int] | None = None,
 ) -> ExtractionInventory | None:
     if not schema_available(db):
         return None
@@ -85,6 +86,8 @@ def save_inventory(
         records.append({"page_index":page_index,"page_role":page.page_role,"segments":segments,
             "answer_regions":[region.model_dump() for region in page.answer_regions],
             "coverage_reported_complete":page.coverage_reported_complete,"coverage_notes":page.coverage_notes})
+        if page_index in (capacity_limited_pages or ()):
+            records[-1]['capacity_limited'] = True
     inventory = ExtractionInventory(submission_id=submission.id,institution_id=submission.institution_id,
         version_number=version+1,schema_version=1,page_count=len(pages),document_sha256=hashlib.sha256(file_bytes).hexdigest(),
         pages=records,manifest_sha256="pending")
@@ -114,6 +117,7 @@ def coverage_report(
         return base
     assigned = set()
     recovered = set()
+    manually_checked_pages = set()
     for source in sources:
         raw = source.ocr_segment or {}
         origin = raw.get("ocr_origin") or {}
@@ -121,6 +125,9 @@ def coverage_report(
             assigned.add((source.page_index,origin.get("segment_index")))
         recovery = raw.get("recovery") or {}
         if recovery.get("approved") is True and recovery.get("preview_signature"):
+            if (recovery.get('verified_capacity_inventory_id') == inventory.id
+                    and recovery.get('page_index') == source.page_index):
+                manually_checked_pages.add(source.page_index)
             for ref in recovery.get("coverage_region_refs", []):
                 if ref.get("inventory_id") == inventory.id and ref.get("page_index") == source.page_index:
                     recovered.add((source.page_index, ref.get("region_index")))
@@ -136,6 +143,13 @@ def coverage_report(
         regions = record["answer_regions"]
         page_result = {"page_index":page_index,"page_number":page_index+1,"page_role":record["page_role"],
             "coverage_reported_complete":record["coverage_reported_complete"],"coverage_notes":record["coverage_notes"],"regions":[],"issues":[]}
+        if record.get('capacity_limited'):
+            page_result['capacity_limited'] = True
+        if record.get('capacity_limited') and page_index not in manually_checked_pages:
+            issue = {'code': 'ocr_capacity_page_requires_review', 'page_index': page_index, 'page_number': page_index + 1,
+                     'message': f'Page {page_index + 1} exceeded local OCR capacity. Recover its visible answers and check the entire original page.'}
+            page_result['issues'].append(issue)
+            base['issues'].append(issue)
         if record["coverage_reported_complete"] is not True:
             unknown = True
             base["warnings"].append({"code":"page_coverage_unverified","page_index":page_index,"page_number":page_index+1,

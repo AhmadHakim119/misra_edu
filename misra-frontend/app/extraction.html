@@ -9,6 +9,7 @@
 <link rel="stylesheet" href="ledger.css">
   <link rel="stylesheet" href="ai-ui.css?v=1">
 <link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="extraction-review.css">
 <link rel="stylesheet" href="workspace-shell.css"><script src="workspace-shell.js" defer></script>
   <script src="assistant.js?v=1" defer></script><script src="../js/app.js" defer>
 </script>
@@ -47,9 +48,10 @@
 <p id="extraction-state" class="readiness-notice" role="status" data-i18n>
 </p>
 <div class="page-actions">
+<button id="jump-template-review" type="button" class="primary" data-i18n hidden>Review findings</button>
 <button class="primary" id="start-grading" type="button" disabled>Start AI grading</button>
 <a id="go-grading" href="grading.html">View grades</a>
-<button id="reprocess-paper" type="button" disabled>Re-extract ungraded paper</button>
+<button id="reprocess-paper" type="button" data-i18n disabled>Re-extract whole paper</button>
 </div>
 </div>
 <nav id="reading-navigation" class="reading-navigation" aria-label="Extracted questions" hidden>
@@ -65,6 +67,13 @@
 </nav>
 <div class="document-workbench">
 <section class="extracted-answers" aria-label="All extracted answers">
+<section id="template-review" class="native-panel template-review" aria-labelledby="template-review-title" hidden>
+<h2 id="template-review-title" data-i18n>Check the original paper</h2>
+<div id="template-findings"></div>
+<div id="template-decision"></div>
+<p id="template-feedback" role="status"></p>
+<p class="template-blocker" data-i18n>Saved observations stay with this paper. The template reader cannot use them to resume yet. You can recover a visible answer from its original page with Fully local Qwen.</p>
+</section>
 <details class="native-panel">
 <summary>Student identity</summary>
 <form id="identity-form">
@@ -102,9 +111,23 @@
 <button id="page-next" type="button" aria-label="Next original page">Next</button>
 <button id="page-zoom" type="button" aria-pressed="false">Zoom</button>
 </div>
+<details id="page-recovery" class="native-panel">
+<summary data-i18n>Recover missing answers on this page</summary>
+<p data-i18n>Select the questions on this page. Check the new reading before saving it.</p>
+<div id="recovery-questions"></div>
+<div class="inline-actions">
+<button id="draw-recovery-box" type="button" data-i18n>Draw answer box</button>
+<button id="clear-recovery-box" type="button" data-i18n hidden>Clear answer box</button>
+<button id="recover-page" type="button" data-i18n>Re-extract selected answers</button>
+</div>
+<p id="recovery-preview" role="status" dir="auto" style="white-space:pre-wrap"></p>
+<label id="capacity-page-review" class="guide-confirm" hidden><input id="capacity-page-reviewed" type="checkbox"> <span data-i18n>I checked the entire original page and accounted for all visible answers.</span></label>
+<button id="confirm-recovery" type="button" class="primary" data-i18n hidden>Save recovered answers</button>
+</details>
 <div class="page-frame" id="paper-viewport">
 <div class="paper-image">
 <img id="extraction-image" alt="Original paper">
+<div id="template-region" class="template-region" aria-hidden="true" hidden></div>
 <div id="evidence-boxes">
 </div>
 </div>
@@ -113,16 +136,6 @@
 </p>
 <div id="highlight-tools" class="highlight-tools" hidden>
 </div>
-<details class="native-panel">
-<summary>Recover missing answers on this page</summary>
-<p>Select the questions visible here. Preview extraction before saving it.</p>
-<div id="recovery-questions">
-</div>
-<button id="recover-page" type="button">Preview page extraction</button>
-<p id="recovery-preview" dir="auto" style="white-space:pre-wrap">
-</p>
-<button id="confirm-recovery" type="button" hidden>Confirm recovered answers</button>
-</details>
 </aside>
 </div>
 </div>

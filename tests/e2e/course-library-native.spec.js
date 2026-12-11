@@ -52,9 +52,20 @@ async function fixture(page,{failScope=false,failIndex=false,failSurvey=false,ch
   });return state;
 }
 
+async function openAssessmentSources(page, examId='e') {
+  await page.goto(`/app/setup.html?exam_id=${examId}&tab=sources`);
+  await expect(page.locator('#guide-sources-stage')).toBeVisible();
+}
+
+async function reloadAssessmentSources(page) {
+  await page.reload();
+  await page.getByRole('button',{name:'Draft questions from course material',exact:true}).click();
+  await expect(page.locator('#guide-sources-stage')).toBeVisible();
+}
+
 test('chapter selection and source approval use one explicit whole-guide action',async({page},info)=>{
   const state=await fixture(page,{chapterFiles:true,combinedSources:true});
-  await page.goto('/app/setup.html?exam_id=e');await page.locator('#guide-sources-tab').click();
+  await openAssessmentSources(page);
   await page.locator('[data-chapter-key="chapter-5-v:1-28"]').check();
   await page.locator('#assessment-chapters').screenshot({path:`.impeccable/review/combined-source-before-${info.project.name}.png`});
   await page.locator('#assessment-chapters [data-guide-step="questions"]').click();
@@ -81,27 +92,27 @@ test('chapter selection and source approval use one explicit whole-guide action'
 });
 
 test('quiz chapter checkboxes persist Chapters 1 and 2 and stay separate from Quiz 2',async({page},info)=>{
-  const state=await fixture(page);await page.goto('/app/setup.html?exam_id=e');await expect(page.locator('#guide-questions-stage')).toBeVisible();await page.locator('#guide-sources-tab').click();await expect(page.locator('[data-chapter-key]')).toHaveCount(10);
+  const state=await fixture(page);await openAssessmentSources(page);await expect(page.locator('[data-chapter-key]')).toHaveCount(10);
   await page.locator('[data-chapter-key]').nth(0).check();await page.locator('[data-chapter-key]').nth(1).check();await page.locator('#chapter-save-selection').click();
   const body=state.writes.find(w=>w.path.endsWith('/material-scopes')).body;
   expect(body.bindings).toHaveLength(1);expect(body.bindings[0].page_indices).toEqual(Array.from({length:100},(_,i)=>i));
   expect(state.scopes.e[0].status).toBe('draft');
-  await page.reload();await expect(page.locator('#guide-questions-stage')).toBeVisible();await page.locator('#guide-sources-tab').click();await expect(page.locator('[data-chapter-key]').nth(0)).toBeChecked();await expect(page.locator('[data-chapter-key]').nth(1)).toBeChecked();await expect(page.locator('[data-chapter-key]').nth(2)).not.toBeChecked();
+  await reloadAssessmentSources(page);await expect(page.locator('[data-chapter-key]').nth(0)).toBeChecked();await expect(page.locator('[data-chapter-key]').nth(1)).toBeChecked();await expect(page.locator('[data-chapter-key]').nth(2)).not.toBeChecked();
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBeTruthy();
   await page.evaluate(()=>window.scrollTo(0,0));await page.screenshot({path:`.impeccable/review/quiz-chapters-light-${info.project.name}.png`,fullPage:true,animations:'disabled'});
   await page.locator('#theme').click();await page.evaluate(()=>window.scrollTo(0,0));await page.screenshot({path:`.impeccable/review/quiz-chapters-dark-${info.project.name}.png`,fullPage:true,animations:'disabled'});
-  await page.goto('/app/setup.html?exam_id=e2');await expect(page.locator('#guide-questions-stage')).toBeVisible();await page.locator('#guide-sources-tab').click();await expect(page.locator('[data-chapter-key]')).toHaveCount(10);await expect(page.locator('[data-chapter-key]:checked')).toHaveCount(0);
+  await openAssessmentSources(page,'e2');await expect(page.locator('[data-chapter-key]')).toHaveCount(10);await expect(page.locator('[data-chapter-key]:checked')).toHaveCount(0);
 });
 
 test('separate chapter PDFs use filename order, full files and source approval',async({page},info)=>{
-  const state=await fixture(page,{chapterFiles:true});await page.goto('/app/setup.html?exam_id=e');await expect(page.locator('#guide-questions-stage')).toBeVisible();await page.locator('#guide-sources-tab').click();
+  const state=await fixture(page,{chapterFiles:true});await openAssessmentSources(page);
   await expect(page.locator('.chapter-files strong')).toHaveText(['Chapter 2','Chapter 5','Chapter 7','Chapter 10']);
   await expect(page.locator('[data-chapter-key]')).toHaveCount(4);
   await expect(page.locator('[data-chapter-key="chapter-5-v:1-28"]')).toBeEnabled();
   await expect(page.locator('.chapter-files')).toContainText('Full PDF · 28 pages');
   await page.locator('[data-chapter-key="chapter-7-v:1-28"]').check();await page.locator('#chapter-save-selection').click();
   expect(state.writes.find(w=>w.path.endsWith('/material-scopes')).body.bindings).toEqual([{version_id:'chapter-7-v',page_indices:Array.from({length:28},(_,i)=>i),criterion_id:null,chunk_ids:[]}]);
-  await page.reload();await expect(page.locator('#guide-questions-stage')).toBeVisible();await page.locator('#guide-sources-tab').click();await expect(page.locator('[data-chapter-key="chapter-7-v:1-28"]')).toBeChecked();
+  await reloadAssessmentSources(page);await expect(page.locator('[data-chapter-key="chapter-7-v:1-28"]')).toBeChecked();
   await expect(page.locator('#guide-sources-stage')).not.toContainText(/\bv1\b/);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBeTruthy();
   await page.screenshot({path:`.impeccable/review/chapter-files-light-${info.project.name}.png`,fullPage:true,animations:'disabled'});
@@ -116,13 +127,13 @@ test('separate chapter PDFs use filename order, full files and source approval',
 });
 
 test('failed full chapter file selection retains the entire checked file',async({page})=>{
-  await fixture(page,{chapterFiles:true,failScope:true});await page.goto('/app/setup.html?exam_id=e');await expect(page.locator('#guide-questions-stage')).toBeVisible();await page.locator('#guide-sources-tab').click();
+  await fixture(page,{chapterFiles:true,failScope:true});await openAssessmentSources(page);
   await page.locator('[data-chapter-key="chapter-7-v:1-28"]').check();await page.locator('#chapter-save-selection').click();
   await expect(page.locator('#assessment-sources-host')).toContainText('Synthetic source rejection');await expect(page.locator('[data-chapter-key="chapter-7-v:1-28"]')).toBeChecked();
 });
 
 test('unreviewed chapter files can be saved as pending drafts and idle save does nothing',async({page},info)=>{
-  const state=await fixture(page,{chapterFiles:true});await page.goto('/app/setup.html?exam_id=e');await expect(page.locator('#guide-questions-stage')).toBeVisible();await page.locator('#guide-sources-tab').click();
+  const state=await fixture(page,{chapterFiles:true});await openAssessmentSources(page);
   await expect(page.locator('#chapter-save-selection')).toBeDisabled();
   await page.evaluate(()=>document.getElementById('chapter-save-selection').dispatchEvent(new MouseEvent('click')));
   expect(state.writes).toHaveLength(0);await expect(page.locator('#chapter-selection-status')).not.toContainText('saved');
@@ -130,7 +141,7 @@ test('unreviewed chapter files can be saved as pending drafts and idle save does
   await expect(page.locator('#chapter-selection-status')).toContainText('1 chapter saved as a draft. Approve it with the whole marking guide.');
   expect(state.writes[0].body.allow_pending_sources).toBe(true);expect(state.writes[0].body.bindings[0].page_indices).toHaveLength(28);
   expect(state.scopes.e[0].status).toBe('draft');await expect(page.locator('#chapter-save-selection')).toBeDisabled();
-  await page.reload();await expect(page.locator('#guide-questions-stage')).toBeVisible();await page.locator('#guide-sources-tab').click();await expect(page.locator('[data-chapter-key="chapter-5-v:1-28"]')).toBeChecked();
+  await reloadAssessmentSources(page);await expect(page.locator('[data-chapter-key="chapter-5-v:1-28"]')).toBeChecked();
   await expect(page.locator('#chapter-selection-status')).toContainText('pending whole-guide approval');
   const geometry=await page.evaluate(()=>{const bar=document.querySelector('.app-bar').getBoundingClientRect(),nav=document.querySelector('#native-exam-navigation').getBoundingClientRect();return {height:bar.height,gap:nav.top-bar.bottom};});
   expect(geometry.height).toBeGreaterThanOrEqual(64);expect(geometry.gap).toBeLessThanOrEqual(12);
@@ -142,13 +153,13 @@ test('unreviewed chapter files can be saved as pending drafts and idle save does
 
 test('chapter review link opens that material directly in the library reviewer',async({page})=>{
   await fixture(page,{chapterFiles:true});await page.route('**/api/materials/chapter-5/versions/chapter-5-v/pages*',route=>route.fulfill({json:{version:{id:'chapter-5-v',status:'draft',media_type:'application/pdf',page_count:28,ingestion_status:'ready',approved_page_indices:[]},items:[{page_index:0,text:'Synthetic source text',text_sha256:'a'.repeat(64),chunks:[]}]}}));
-  await page.goto('/app/setup.html?exam_id=e');await expect(page.locator('#guide-questions-stage')).toBeVisible();await page.locator('#guide-sources-tab').click();
+  await openAssessmentSources(page);
   await page.locator('.chapter-option').filter({has:page.locator('[data-chapter-key="chapter-5-v:1-28"]')}).getByRole('link',{name:'Preview source pages'}).click();
   await expect(page).toHaveURL(/course-library\.html$/);await expect(page.locator('#material-page-text')).toHaveValue('Synthetic source text');
 });
 
 test('failed chapter selection retains checked boxes and blocks leaving until discard',async({page})=>{
-  await fixture(page,{failScope:true});await page.goto('/app/setup.html?exam_id=e');await expect(page.locator('#guide-questions-stage')).toBeVisible();await page.locator('#guide-sources-tab').click();await page.locator('[data-chapter-key]').first().check();await page.locator('#chapter-save-selection').click();
+  await fixture(page,{failScope:true});await openAssessmentSources(page);await page.locator('[data-chapter-key]').first().check();await page.locator('#chapter-save-selection').click();
   await expect(page.locator('[data-chapter-key]').first()).toBeChecked();await expect(page.locator('#assessment-sources-host')).toContainText('Synthetic source rejection');
   await page.locator('#assessment-chapters').getByRole('link',{name:'Open course library'}).click();await answerWorkspaceDialog(page,'cancel');await expect(page).toHaveURL(/setup.html/);await expect(page.locator('[data-chapter-key]').first()).toBeChecked();
 });
@@ -232,7 +243,7 @@ test('stale chapter ranges keep the edited titles and page numbers',async({page}
 });
 
 test('extra assessment upload uses the quiz attachment endpoint',async({page})=>{
-  const state=await fixture(page);await page.goto('/app/setup.html?exam_id=e');await expect(page.locator('#guide-questions-stage')).toBeVisible();await page.locator('#guide-sources-tab').click();await page.locator('#lecture-upload summary').click();
+  const state=await fixture(page);await openAssessmentSources(page);await page.locator('#lecture-upload summary').click();
   await page.locator('#lecture-files').setInputFiles({name:'Quiz1Slides.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF-synthetic')});await page.getByRole('button',{name:'Upload material drafts',exact:true}).click();
   await expect(page.locator('#lecture-upload-status')).toContainText('1 material drafts accepted');expect(state.writes.some(w=>w.path==='/exams/e/materials')).toBeTruthy();expect(state.writes.some(w=>w.path==='/courses/c/materials')).toBeFalsy();
 });
@@ -268,7 +279,7 @@ test('course batch retry sends only files that were not accepted',async({page})=
 });
 
 test('PowerPoint extra material is accepted by the assessment upload selector',async({page})=>{
-  const state=await fixture(page);await page.goto('/app/setup.html?exam_id=e');await expect(page.locator('#guide-questions-stage')).toBeVisible();await page.locator('#guide-sources-tab').click();await page.locator('#lecture-upload summary').click();
+  const state=await fixture(page);await openAssessmentSources(page);await page.locator('#lecture-upload summary').click();
   await page.locator('#lecture-files').setInputFiles({name:'Quiz1Slides.pptx',mimeType:'application/vnd.openxmlformats-officedocument.presentationml.presentation',buffer:Buffer.from('Synthetic PPTX bytes validated by backend tests')});await page.getByRole('button',{name:'Upload material drafts',exact:true}).click();
   await expect(page.locator('#lecture-upload-status')).toContainText('1 material drafts accepted');expect(state.writes.find(w=>w.path==='/exams/e/materials').body).toContain('Quiz1Slides.pptx');
 });

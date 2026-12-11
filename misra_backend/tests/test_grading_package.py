@@ -337,7 +337,8 @@ class GradingPackageTests(unittest.TestCase):
         with patch('services.grading_service.generate',side_effect=[json.dumps(first),json.dumps(second)]) as generate:
             process_grading('a',self.db)
         self.assertEqual(generate.call_count,2)
-        self.assertIn('"reference_id": null',generate.call_args_list[0].kwargs['contents'])
+        package = json.loads(generate.call_args_list[0].kwargs['contents'].split('GRADING PACKAGE JSON:\n', 1)[1])
+        self.assertIsNone(package['answer_key']['reference_id'])
         self.assertIn('allowed reference_refs list is empty',generate.call_args_list[1].kwargs['contents'])
         run=self.db.query(GradingRun).one()
         self.assertEqual(run.criteria_scores[0]['reference_refs'],[])

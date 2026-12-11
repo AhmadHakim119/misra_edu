@@ -50,6 +50,8 @@ Checked 3 December 2026. Scope covers the [README](../README.md), the [revised m
 
 ## Limitations for the final report
 
+- The MECH 101 OCR and grading rerun used a typeset development fixture. The exact model tags, before-and-after counts, handwriting limitations, and prior work for MISRA's numeral recovery are recorded in the [benchmark report](MECH101_AI_BENCHMARK.md#thesis-framing-and-prior-work).
+
 - One instructor is the reference for the historical physics comparison. F24/F25 checked text isolates grading and cannot establish handwriting or mapping performance. Papers, not individual marks, determine uncertainty. Several development examples were reused during tuning.
 - CS3151 is a small English cohort. The primary grade comparison excludes the previously probed paper. It waits for the frozen proposals and teacher-labelled marks. A single marker, rubric interpretation differences and missing outputs must be reported.
 - Public Arabic handwriting OCR, Arabic text-only grading and authentic Arabic scanned-exam grading address three different questions. Public training-set exposure is unknown. Arabic text rater agreement from AR-ASAG is not an English CS3151 reference.

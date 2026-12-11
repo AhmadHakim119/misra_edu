@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <link rel="stylesheet" href="manual-marking.css">
+  <script src="../js/api.js" defer></script>
+  <script src="../js/app.js" defer></script>
+  <script src="common.js" defer></script>
+  <script src="manual-marking.js" defer></script>
+</head>
+<body>
+  <main class="manual-workspace page-main">
+    <header class="manual-heading">
+      <h1>Mark by question</h1>
+      <a id="manual-back" href="grading.html">Back to paper view</a>
+    </header>
+    <div class="manual-toolbar" id="manual-toolbar" hidden>
+      <div class="field"><label for="manual-question">Question</label><select id="manual-question"></select></div>
+      <div class="field"><label for="manual-paper">Student paper</label><select id="manual-paper"></select></div>
+      <div class="manual-actions">
+        <button type="button" id="manual-prev">Previous paper</button>
+        <button type="button" id="manual-next">Next paper</button>
+      </div>
+    </div>
+    <p id="manual-status" role="status">Loading the class…</p>
+    <button type="button" id="manual-reload" hidden>Reload saved marks</button>
+    <div id="manual-grid" class="manual-grid" hidden>
+      <section class="manual-panel" aria-labelledby="manual-original-title">
+        <header class="manual-heading"><h2 id="manual-original-title">Original answer</h2><a id="manual-open-page" target="_blank" rel="noopener" hidden>Open full page</a></header>
+        <div class="field" id="manual-page-field" hidden><label for="manual-page">Answer page</label><select id="manual-page"></select></div>
+        <p class="muted" id="manual-page-note"></p>
+        <div id="manual-image" class="manual-image"></div>
+      </section>
+      <section class="manual-panel" aria-labelledby="manual-rubric-title">
+        <header class="manual-heading"><h2 id="manual-rubric-title">Approved rubric</h2><output id="manual-total"></output></header>
+        <p id="manual-prompt"></p>
+        <details id="manual-reference" hidden><summary>Approved answer key</summary><p id="manual-key"></p></details>
+        <p id="manual-blocker" role="status" hidden></p>
+        <form id="manual-form">
+          <fieldset id="manual-fields"><legend class="visually-hidden">Criterion marks</legend>
+            <div id="manual-criteria"></div>
+            <div class="field"><label for="manual-notes">Instructor note (optional)</label><textarea id="manual-notes" maxlength="2000" rows="2"></textarea></div>
+          </fieldset>
+          <p id="manual-error" class="form-error" role="alert" hidden></p>
+          <div class="manual-actions">
+            <button id="manual-save" type="submit">Save mark</button>
+            <button id="manual-save-next" class="primary" type="submit" aria-keyshortcuts="Control+Enter Meta+Enter">Save &amp; next paper</button>
+          </div>
+        </form>
+      </section>
+    </div>
+  </main>
+</body>
+</html>
