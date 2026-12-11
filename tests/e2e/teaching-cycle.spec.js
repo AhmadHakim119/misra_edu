@@ -42,6 +42,20 @@ test('generation failure retains entries and saved-request check is explicit',as
 test('existing quiz import does not request new question generation',async({page})=>{
   const writes=await fixture(page);await page.locator('#import-existing-quiz summary').click();await page.locator('#teaching-import-form [name="exam"]').setInputFiles({name:'ExistingQuiz.pdf',mimeType:'application/pdf',buffer:Buffer.from('synthetic')});await page.getByRole('button',{name:'Prepare my exam',exact:true}).click();await expect(page.locator('#teaching-proposals')).toContainText('Calculate work for 10 N');expect(writes.some(w=>w.kind==='generate')).toBeFalsy();expect(writes.some(w=>w.kind==='import')).toBeTruthy();
 });
+test('exam setup submits Word exams and answer keys',async({page})=>{
+  const writes=await fixture(page);
+  await page.locator('#import-existing-quiz summary').click();
+  for(const [field,name] of [['exam','Exam.docx'],['key','Key.docx']]){
+    const picker=page.locator(`#teaching-import-form [name="${field}"]`);
+    await expect(picker).toHaveAttribute('accept',/\.docx/);
+    await picker.setInputFiles({name,mimeType:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',buffer:Buffer.from('synthetic Word file')});
+  }
+  await page.getByRole('button',{name:'Prepare my exam',exact:true}).click();
+  await expect(page.locator('#teaching-proposals')).toContainText('Review your extracted questions');
+  const upload=writes.find(w=>w.kind==='import').body;
+  expect(upload).toContain('filename="Exam.docx"');
+  expect(upload).toContain('filename="Key.docx"');
+});
 test('key-only import can save a worked answer for AI drafting without a manual guide',async({page})=>{
   const writes=await fixture(page,{questions:[{question_number:'1',question_text:'Explain the method.',max_score:2,
     answer_key:'A valid method.',marking_guide:''}]});

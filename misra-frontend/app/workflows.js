@@ -73,7 +73,7 @@
     $('upload-drop').classList.toggle('locked',locked || files.length>0);
     showDropState();
     $('upload-selection').innerHTML=files.map((f,i)=>`<li><span>${esc(f.name)} <small>${(f.size/1048576).toFixed(2)} MB</small></span><button type="button" data-remove="${i}" ${locked ? 'disabled' : ''}>Remove ${esc(f.name)}</button></li>`).join('');
-    $('upload-hint').textContent=ambiguous ? 'Check the paper list and activity before selecting files again.' : files.length ? 'Remove or clear these files to change the selection.' : 'PDF, PNG, JPEG or WebP.';
+    $('upload-hint').textContent=ambiguous ? 'Check the paper list and activity before selecting files again.' : files.length ? 'Remove or clear these files to change the selection.' : 'PDF, Word (.docx), PNG, JPEG or WebP.';
     $('clear-upload').hidden=!files.length; $('clear-upload').disabled=locked;
     const review=$('batch-ownership');
     const manual=$('batch-manual-marking');
@@ -102,7 +102,7 @@
     if(!canSelectFiles()) return;
     const incoming=[...list];
     if(!incoming.length) return;
-    if(incoming.some(f=>!(/\.(pdf|png|jpe?g|webp)$/i.test(f.name)))) {error('Choose only PDF, PNG, JPEG or WebP files. No files were selected.');$('ledger-files').value='';return;}
+    if(incoming.some(f=>!(/\.(pdf|png|jpe?g|webp|docx)$/i.test(f.name)))) {error('Choose PDF, Word (.docx), PNG, JPEG or WebP files. No files were selected.');$('ledger-files').value='';return;}
     if(mode==='single' && incoming.length!==1) {
       if(!dropped) {error('Choose Batch before selecting several files.');$('ledger-files').value='';return;}
       mode='batch';

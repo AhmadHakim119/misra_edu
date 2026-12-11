@@ -1,4 +1,5 @@
 import io
+import re
 import uuid
 from pathlib import Path
 
@@ -330,6 +331,8 @@ def delete_submission(
     file_removed = False
     try:
         stored_path.unlink(missing_ok=True)
+        if stored_path.suffix.lower() == '.pdf' and re.fullmatch(r'[a-f0-9]{32}', stored_path.stem):
+            stored_path.with_suffix('.docx').unlink(missing_ok=True)
         file_removed = not stored_path.exists()
     except OSError:
         file_removed = False

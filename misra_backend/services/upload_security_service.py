@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import os
+from shutil import copyfile
+from tempfile import TemporaryDirectory
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -37,6 +39,7 @@ class StoredUpload:
     extension: str
     size_bytes: int
     page_count: int
+    source_path: Path | None = None
 
 
 class UploadValidationError(ValueError):
@@ -152,6 +155,8 @@ def remove_stored_uploads(uploads: list[StoredUpload] | tuple[StoredUpload, ...]
     for upload in uploads:
         try:
             upload.path.unlink(missing_ok=True)
+            if upload.source_path:
+                upload.source_path.unlink(missing_ok=True)
         except OSError:
             # Cleanup is best-effort here; callers still receive the original error.
             pass
@@ -163,6 +168,7 @@ async def store_validated_upload(
     *,
     limits: UploadLimits | None = None,
     allow_pptx: bool = False,
+    allow_docx: bool = False,
 ) -> StoredUpload:
     limits = limits or upload_limits()
     destination_dir = Path(upload_dir)
@@ -194,6 +200,30 @@ async def store_validated_upload(
 
         if size_bytes == 0:
             raise UploadValidationError(422, "Uploaded file is empty")
+
+        if allow_docx and Path(original_filename).suffix.lower() == '.docx':
+            from starlette.concurrency import run_in_threadpool
+            from services.word_document_service import convert_word_document
+
+            with TemporaryDirectory(dir=destination_dir.resolve()) as directory:
+                source = Path(directory) / 'document.docx'
+                rendered = source.with_suffix('.pdf')
+                copyfile(temporary_path, source)
+                await run_in_threadpool(convert_word_document, source, rendered)
+                rendered_size = rendered.stat().st_size
+                if rendered_size > limits.max_upload_bytes:
+                    raise UploadValidationError(413, 'The rendered Word document exceeds the PDF upload limit.')
+                pages = _validate_pdf(rendered, limits.max_pdf_pages)
+                pdf_path = destination_dir / f'{uuid.uuid4()}.pdf'
+                source_path = pdf_path.with_suffix('.docx')
+                temporary_path.replace(source_path)
+                try:
+                    rendered.replace(pdf_path)
+                except OSError:
+                    source_path.unlink(missing_ok=True)
+                    raise
+            return StoredUpload(pdf_path, original_filename, 'application/pdf', '.pdf',
+                                max(size_bytes, rendered_size), pages, source_path)
 
         detected_type = _detect_type(bytes(header))
         if allow_pptx and bytes(header).startswith(b'PK\x03\x04') and Path(original_filename).suffix.lower()=='.pptx':
@@ -238,6 +268,7 @@ async def store_validated_batch(
     upload_dir: str | Path,
     *,
     limits: UploadLimits | None = None,
+    allow_docx: bool = False,
 ) -> list[StoredUpload]:
     limits = limits or upload_limits()
     if not uploads:
@@ -252,7 +283,7 @@ async def store_validated_batch(
     total_bytes = 0
     try:
         for upload in uploads:
-            item = await store_validated_upload(upload, upload_dir, limits=limits)
+            item = await store_validated_upload(upload, upload_dir, limits=limits, allow_docx=allow_docx)
             stored.append(item)
             total_bytes += item.size_bytes
             if total_bytes > limits.max_batch_bytes:

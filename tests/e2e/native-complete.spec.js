@@ -105,7 +105,7 @@ test('approved guide can be reopened without discarding its saved criteria',asyn
     await route.fulfill({json:{exam_id:'e',draft_version_ids:['draft'],message:'Guide reopened with saved correction drafts.'}});
   });
   await page.goto('/app/setup.html?exam_id=e');
-  await page.getByRole('button',{name:'Review saved guide',exact:true}).click();
+  await page.locator('#guide-start-summary').getByRole('button',{name:'Review saved guide',exact:true}).click();
   await page.locator('#guide-reopen').click();await answerWorkspaceDialog(page,'confirm');
   await expect(page.locator('#guide-approval-state')).toContainText('reopened');
   expect(state.writes.find(w=>w.path.endsWith('/reopen')).body).toEqual({review_token:'a'.repeat(64),confirm_reviewed:true});

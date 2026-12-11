@@ -96,6 +96,17 @@ test('Upload papers fits the viewport in light and dark themes',async({page},inf
   await expect(page.locator('html')).toHaveAttribute('dir','rtl');
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBeTruthy();
 });
+
+test('student upload accepts a Word paper',async({page})=>{
+  const state=await fixture(page,{startPage:'upload'});
+  const input=page.locator('#ledger-files');
+  await expect(input).toHaveAttribute('accept',/\.docx/);
+  await input.setInputFiles(file('Word-paper.docx'));
+  await expect(page.locator('#upload-selection')).toContainText('Word-paper.docx');
+  await page.locator('#ledger-upload-submit').click();
+  await expect(page.locator('#upload-accepted')).toContainText('Student papers processed');
+  expect(state.writes.filter(item=>item.kind==='upload').map(item=>item.path)).toEqual(['/upload-exam']);
+});
 async function syntheticDrop(page,names) {
   return page.evaluateHandle(files=>{
     const data=new DataTransfer();
@@ -107,8 +118,8 @@ test('Upload papers accepts page-wide drops, keeps the selection locked and open
   const state=await fixture(page,{startPage:'upload'});
   await expect(page.locator('#ledger-readiness')).toHaveText('Approved definitions checked.');
   const picker=page.getByRole('button',{name:'Choose files',exact:true});
-  await picker.focus();
-  const [chooser]=await Promise.all([page.waitForEvent('filechooser'),page.keyboard.press('Enter')]);
+  await expect(picker).toBeEnabled();
+  const [chooser]=await Promise.all([page.waitForEvent('filechooser'),picker.press('Enter')]);
   await chooser.setFiles(file('keyboard.pdf'));
   await expect(page.locator('#upload-selection')).toContainText('keyboard.pdf');
   await expect(page.locator('#ledger-upload-submit')).toBeFocused();

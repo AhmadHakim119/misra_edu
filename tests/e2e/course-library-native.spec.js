@@ -283,3 +283,22 @@ test('PowerPoint extra material is accepted by the assessment upload selector',a
   await page.locator('#lecture-files').setInputFiles({name:'Quiz1Slides.pptx',mimeType:'application/vnd.openxmlformats-officedocument.presentationml.presentation',buffer:Buffer.from('Synthetic PPTX bytes validated by backend tests')});await page.getByRole('button',{name:'Upload material drafts',exact:true}).click();
   await expect(page.locator('#lecture-upload-status')).toContainText('1 material drafts accepted');expect(state.writes.find(w=>w.path==='/exams/e/materials').body).toContain('Quiz1Slides.pptx');
 });
+
+test('course library uploads Word material with the filename as its title',async({page})=>{
+  await fixture(page);
+  const uploads=[];
+  await page.route('**/api/courses/c/materials',route=>{
+    if(route.request().method()!=='POST')return route.fallback();
+    uploads.push(route.request().postData());
+    return route.fulfill({status:202,json:{id:'word-material',versions:[]}});
+  });
+  await page.goto('/app/course-library.html?course_id=c');
+  await page.getByText('Add a book or chapter PDFs to this course',{exact:true}).click();
+  const input=page.locator('#library-files');
+  await expect(input).toHaveAttribute('accept',/\.docx/);
+  await input.setInputFiles({name:'Course notes.docx',mimeType:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',buffer:Buffer.from('synthetic Word file')});
+  await page.getByRole('button',{name:'Add to course library',exact:true}).click();
+  await expect(input).toHaveValue('');
+  expect(uploads[0]).toContain('filename="Course notes.docx"');
+  expect(uploads[0]).toMatch(/name="title"\r?\n\r?\nCourse notes\r?\n/);
+});
