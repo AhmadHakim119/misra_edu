@@ -117,6 +117,8 @@ def read_area_job(job,db,progress):
     source,_,submission=source_context(db,payload['source_id'],job.institution_id)
     if source_signature(source)!=payload['source_signature'] or document_hash(submission)!=payload['document_sha256']:
         raise ValueError('The evidence changed during reading. Select the answer area again.')
+    from services.grading_control import check_grading_active
+    check_grading_active(lock=True)
     job.payload={**payload,'area_preview':preview.model_dump()}
     db.commit()
     progress(1,1,'Selected area is ready for instructor review')

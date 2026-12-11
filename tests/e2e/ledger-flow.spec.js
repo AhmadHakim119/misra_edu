@@ -33,7 +33,74 @@ test('native export makes zero marks and exclusions clear and downloads once',as
   const calls=await fixture(page);await page.goto('/app/index.html?exam_id=e');await page.locator('#export-link').click();await expect(page.locator('#native-export-checks')).toContainText('1 included · 1 excluded');await expect(page.locator('#native-export-checks')).toContainText('0 / 2');await expect(page.locator('#native-export-note')).toContainText('Username');const download=page.waitForEvent('download');await page.locator('#native-export-csv').click();expect((await download).suggestedFilename()).toBe('synthetic.csv');expect(calls.filter(c=>c.p.endsWith('/grades.csv'))).toHaveLength(1);await page.locator('#native-export-profile').selectOption('generic');await expect(page.locator('#native-export-checks')).toContainText('2 included · 0 excluded');
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBeTruthy();const action=await page.locator('#native-export-checks [data-open-saved-paper="x"]').boundingBox();expect(action.x).toBeGreaterThanOrEqual(0);expect(action.x+action.width).toBeLessThanOrEqual((await page.viewportSize()).width);await page.evaluate(()=>window.scrollTo(0,0));await page.screenshot({path:`.impeccable/review/ledger-export-${info.project.name}.png`,fullPage:true,animations:'disabled'});await page.locator('#theme').click();await page.screenshot({path:`.impeccable/review/ledger-export-dark-${info.project.name}.png`,fullPage:true,animations:'disabled'});
 });
-test('preflight outage keeps CSV closed and provides a recovery',async({page})=>{await fixture(page,{preflightFails:true});await page.goto('/app/index.html?exam_id=e&view=export');await expect(page.locator('#native-export-checks')).toContainText('Synthetic preflight outage');await expect(page.locator('#native-export-csv')).toBeDisabled();await expect(page.locator('#refresh-export')).toBeEnabled();});
+test('preflight outage keeps CSV and release creation closed',async({page})=>{
+  await fixture(page,{preflightFails:true});
+  await page.goto('/app/index.html?exam_id=e&view=export');
+  await expect(page.locator('#native-export-checks')).toContainText('Synthetic preflight outage');
+  await expect(page.locator('#native-export-csv')).toBeDisabled();
+  await page.locator('#native-release-panel summary').click();
+  await expect(page.getByRole('button',{name:'Create grade release'})).toBeDisabled();
+  await expect(page.locator('#refresh-export')).toBeEnabled();
+});
+
+test('Blackboard release retries the same snapshot and downloads its saved CSV and PDF',async({page},info)=>{
+  await fixture(page);
+  const puts=[];
+  let snapshot, workingMark=0;
+  await page.route('**/api/exams/e/exports/preflight?*',route=>route.fulfill({json:{
+    grade_column:'Synthetic assessment [Total Pts: 2]',
+    rows:[{submission_id:'s',student_name:'Synthetic A',username:'TEST1',score:workingMark,max_score:2,issues:[]}],
+  }}));
+  await page.route('**/api/exams/e/releases**',async route=>{
+    const url=new URL(route.request().url()), path=url.pathname;
+    if(path.endsWith('/releases')) return route.fulfill({json:snapshot?[snapshot]:[]});
+    if(route.request().method()==='PUT') {
+      const id=path.split('/').pop();
+      puts.push({id,includePdfs:url.searchParams.get('include_marked_pdfs')});
+      snapshot ||= {id,created_at:'2026-12-11T12:00:00',paper_count:1,
+        marked_papers:[{paper_id:'s',student_name:'Synthetic A',student_number:'TEST1'}]};
+      if(puts.length===1) return route.fulfill({status:503,json:{detail:'Release response was interrupted.'}});
+      return route.fulfill({json:snapshot});
+    }
+    if(path.endsWith('/papers/s.pdf')) {
+      return route.fulfill({headers:{'content-disposition':'attachment; filename="TEST1-marked.pdf"'},
+        contentType:'application/pdf',body:'%PDF-1.4\nSynthetic frozen mark 0 of 2\n'});
+    }
+    expect(path).toBe(`/api/exams/e/releases/${snapshot.id}/grades.csv`);
+    return route.fulfill({headers:{'content-disposition':'attachment; filename="synthetic-released.csv"'},
+      contentType:'text/csv',body:'Username,Grade\nTEST1,0\n'});
+  });
+  await page.goto('/app/index.html?exam_id=e&view=export');
+  await page.locator('#native-release-panel summary').click();
+  const includePdfs=page.getByLabel('Include a marked PDF for each paper');
+  await expect(includePdfs).toBeChecked();
+  await page.getByRole('button',{name:'Create grade release'}).click();
+  await expect(page.getByRole('status').filter({hasText:'Release response was interrupted.'})).toBeVisible();
+  await expect(includePdfs).toBeDisabled();
+  await page.getByRole('button',{name:'Retry grade release'}).press('Enter');
+  await expect(page.locator('#native-release-status')).toHaveText('Grade release saved.');
+  expect(puts[0].includePdfs).toBe('true');
+  expect(puts[0]).toEqual(puts[1]);
+  workingMark=2;
+  await page.getByRole('button',{name:'Refresh checks'}).click();
+  await expect(page.locator('#native-export-checks')).toContainText('2 / 2');
+  const downloaded=page.waitForEvent('download');
+  await page.getByRole('button',{name:'Download released CSV'}).click();
+  const file=await downloaded;
+  expect(file.suggestedFilename()).toBe('synthetic-released.csv');
+  expect(require('node:fs').readFileSync(await file.path(),'utf8')).toContain('TEST1,0');
+  await expect(page.getByLabel('Student paper',{exact:true})).toHaveValue('s');
+  const pdfDownload=page.waitForEvent('download');
+  await page.getByRole('button',{name:'Download marked PDF'}).click();
+  const pdf=await pdfDownload;
+  expect(pdf.suggestedFilename()).toBe('TEST1-marked.pdf');
+  expect(require('node:fs').readFileSync(await pdf.path(),'utf8')).toContain('Synthetic frozen mark 0 of 2');
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBeTruthy();
+  await page.locator('#native-release-panel').screenshot({path:`.impeccable/review/blackboard-release-${info.project.name}.png`});
+  await page.evaluate(()=>MisraTheme.set('dark'));
+  await page.locator('#native-release-panel').screenshot({path:`.impeccable/review/blackboard-release-dark-${info.project.name}.png`});
+});
+
 test('native sign in returns to native workspace and reset does not expose accounts',async({page},info)=>{
   await fixture(page);await page.goto('/app/login.html');await page.locator('#login-email').fill('synthetic@example.edu');await page.locator('#login-password').fill('Synthetic test password');await page.getByRole('button',{name:'Sign in',exact:true}).click();await expect(page).toHaveURL(/\/app\/dashboard.html/);await page.goto('/app/forgot-password.html');await page.locator('#forgot-email').fill('synthetic@example.edu');await page.getByRole('button',{name:'Send reset link'}).click();await expect(page.locator('[data-forgot-confirmation]')).toContainText('If an account exists');await page.goto('/app/login.html');
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBeTruthy();await page.screenshot({path:`.impeccable/review/ledger-signin-${info.project.name}.png`,fullPage:true,animations:'disabled'});await page.evaluate(()=>MisraTheme.set('dark'));await page.screenshot({path:`.impeccable/review/ledger-signin-dark-${info.project.name}.png`,fullPage:true,animations:'disabled'});

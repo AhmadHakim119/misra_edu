@@ -313,12 +313,22 @@ def build_extraction_review(submission_id: str, db: Session) -> dict[str, Any]:
         blocking_reasons.append(
             f"{unmatched_count} OCR segment(s) are still unmatched."
         )
-    if coverage["issues"]:
+    if any(issue['code'] == 'ocr_capacity_page_requires_review' for issue in coverage['issues']):
+        blocking_reasons.append('Check the original pages where handwriting extraction exceeded local capacity.')
+    if any(issue['code'] != 'ocr_capacity_page_requires_review' for issue in coverage['issues']):
         blocking_reasons.append("Visible student-answer regions are not fully accounted for. Re-scan the indicated original pages before grading.")
     if submission.status not in {"extracted", "graded", "needs_review", "reviewed"}:
         blocking_reasons.append(
             f"Submission status is '{submission.status}', not ready for grading."
         )
+
+    from services.template_review_service import TEMPLATE_STOP, get_template_review
+    template_review = get_template_review(db, submission)
+    if submission.error_message == TEMPLATE_STOP:
+        blocking_reasons.append("Template checks stopped extraction on this paper.")
+    from services.scan_intake_service import grading_ownership_blocker
+    if ownership_message := grading_ownership_blocker(db, submission):
+        blocking_reasons.append(ownership_message)
 
     bulk_grading_allowed = not blocking_reasons
 
@@ -360,6 +370,7 @@ def build_extraction_review(submission_id: str, db: Session) -> dict[str, Any]:
                                for q in external_questions],
         "unmatched_segments": active_unmatched,
         "mapping_issues": mapping_issues,
+        "template_review": template_review,
         "excluded_segments": excluded_segments,
         "coverage":coverage,
     }

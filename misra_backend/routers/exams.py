@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 from fastapi import APIRouter, File, UploadFile, Form, Depends, HTTPException
@@ -13,12 +14,15 @@ from models import (
     User,
     RubricVersion,
     QuestionGradingPolicy,
+    ScanIntake,
+    Student,
 )
 from services.auth_dependencies import require_instructor
 from services.audit_service import record_audit_event
+from services import exam_template_service, scan_intake_service
 from services.grading_scope_service import active_questions, is_paper_question
 from services.ocr_service import create_submissions_from_stored_upload
-from services.job_queue_service import create_processing_job, job_to_dict
+from services.job_queue_service import create_processing_job, dispatch_processing_job, job_to_dict
 from services.upload_security_service import (
     UploadValidationError,
     remove_stored_uploads,
@@ -337,6 +341,17 @@ async def upload_exam(
         raise HTTPException(status_code=error.status_code, detail=error.detail) from error
 
     try:
+        template = exam_template_service.current_template(db, exam.id)
+        if template is not None and stored.extension != '.pdf':
+            raise HTTPException(422, 'This assessment uses a blank template. Upload the student paper as a PDF.')
+        if template is not None:
+            from starlette.concurrency import run_in_threadpool
+            if stored.page_count > len(template.manifest['pages']):
+                raise HTTPException(409, 'Preview and confirm a combined scan in batch upload.')
+            try:
+                await run_in_threadpool(scan_intake_service.check_template_paper, stored.path, stored.page_count)
+            except ValueError as error:
+                raise HTTPException(422, str(error)) from error
         submission = Submission(
             institution_id=exam.institution_id,
             exam_id=exam.id,
@@ -345,6 +360,7 @@ async def upload_exam(
             status="uploaded",
         )
         db.add(submission)
+        exam_template_service.bind_template(db, template, [submission])
         db.commit()
         db.refresh(submission)
     except Exception:
@@ -389,6 +405,7 @@ async def upload_batch(
     db: Session = Depends(get_db),
     user: User = Depends(require_instructor),
     page_ranges: Annotated[Optional[str], Form()] = None,
+    template_id: Annotated[Optional[str], Form()] = None,
 ):
     exam = _owned_exam(exam_id, db, user)
     if not exam:
@@ -414,6 +431,22 @@ async def upload_batch(
     generated_paths: list[str] = []
     disposable_sources = []
     try:
+        template = exam_template_service.current_template(db, exam.id)
+        if template_id is not None and (template is None or template.id != template_id):
+            raise HTTPException(409, 'The exam template changed. Review the scan split against the current template.')
+        if template is not None and (len(stored_uploads) == 1 or page_ranges is not None or pages_per_student is not None):
+            raise HTTPException(409, 'Preview and confirm this combined scan against the saved template before uploading.')
+        if template is not None and any(stored.extension != '.pdf' for stored in stored_uploads):
+            raise HTTPException(422, 'This assessment uses a blank template. Upload student papers as PDFs.')
+        if template is not None:
+            from starlette.concurrency import run_in_threadpool
+            for stored in stored_uploads:
+                if stored.page_count > len(template.manifest['pages']):
+                    raise HTTPException(409, 'Preview and confirm this combined scan against the saved template before uploading.')
+                try:
+                    await run_in_threadpool(scan_intake_service.check_template_paper, stored.path, stored.page_count)
+                except ValueError as error:
+                    raise HTTPException(422, str(error)) from error
         batch = Batch(
             institution_id=exam.institution_id,
             exam_id=exam.id,
@@ -425,7 +458,6 @@ async def upload_batch(
 
         for stored in stored_uploads:
             if page_ranges is not None:
-                import json
                 from services.batch_split_service import split_ranges, validate_ranges
                 if len(stored_uploads)!=1 or stored.extension!='.pdf' or pages_per_student is not None:raise HTTPException(422,'Custom page ranges require one PDF and no pages-per-student setting.')
                 try:
@@ -453,6 +485,7 @@ async def upload_batch(
                 disposable_sources.append(stored)
 
         batch.total_count = len(all_submissions)
+        exam_template_service.bind_template(db, template, all_submissions)
         db.commit()
         db.refresh(batch)
     except Exception:
@@ -562,17 +595,141 @@ def promote_unmatched_segments(
 
 
 @router.post('/exams/{exam_id}/batch-split-preview')
-async def preview_batch_split(exam_id: str, file: UploadFile = File(...), db: Session = Depends(get_db), user: User = Depends(require_instructor)):
+async def preview_batch_split(
+    exam_id: str,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    user: User = Depends(require_instructor),
+    save_for_confirmation: Annotated[bool, Form()] = False,
+):
     if not _owned_exam(exam_id,db,user):raise HTTPException(404,'Exam not found')
-    from services.batch_split_service import analyze_pdf
+    from services.batch_split_service import analyze_pdf, analyze_with_template
     from starlette.concurrency import run_in_threadpool
+    if save_for_confirmation:
+        scan_intake_service.require_schema(db)
     stored=[]
     try:
         stored=await store_validated_batch([file],UPLOAD_DIR,limits=upload_limits(split_batch=True))
         if stored[0].extension!='.pdf':raise HTTPException(422,'Automatic grouping requires one combined PDF.')
+        version = exam_template_service.current_template(db, exam_id)
+        if version is not None:
+            try:
+                template, blank_pdf = exam_template_service.load_saved_template(version)
+            except (OSError, ValueError) as error:
+                raise HTTPException(410, 'The blank template PDF could not be verified.') from error
+            if template.institution_id != user.institution_id:
+                raise HTTPException(404, 'Exam template not found')
+            proposal = await run_in_threadpool(analyze_with_template, stored[0].path, stored[0].page_count,
+                                               template, blank_pdf, fingerprint_pages=save_for_confirmation)
+            proposal.update(template_id=version.id, template_version=version.version_number)
+            if save_for_confirmation:
+                digest = await run_in_threadpool(scan_intake_service.scan_digest, stored[0].path)
+                ids = await run_in_threadpool(scan_intake_service.page_student_ids, stored[0].path, scan_scope=digest)
+                proposal['page_student_ids'] = ids
+                proposal['ownership_issues'] = scan_intake_service.ownership_issues(ids, proposal['page_ranges'])
+                intake = ScanIntake(template_id=version.id, scan_sha256=digest, proposal=proposal)
+                db.add(intake)
+                db.commit()
+                return scan_intake_service.describe_preview(intake)
+            return proposal
+        if save_for_confirmation:
+            raise HTTPException(422, 'Confirm a blank exam template before saving a scan preview.')
         return await run_in_threadpool(analyze_pdf,stored[0].path)
     except UploadValidationError as error:raise HTTPException(error.status_code,error.detail) from error
     except ValueError as error:raise HTTPException(422,str(error)) from error
     except HTTPException:raise
     except Exception as error:raise HTTPException(502,'Could not determine student boundaries. Enter pages per student or upload separate student files; no papers were created.') from error
     finally:remove_stored_uploads(stored)
+
+
+@router.get('/exams/{exam_id}/batch-split-preview/{preview_id}')
+def get_saved_batch_preview(exam_id: str, preview_id: str, db: Session = Depends(get_db),
+                           user: User = Depends(require_instructor)):
+    if not _owned_exam(exam_id, db, user):
+        raise HTTPException(404, 'Exam not found.')
+    scan_intake_service.require_schema(db)
+    return scan_intake_service.describe_preview(scan_intake_service.get_preview(db, exam_id, preview_id))
+
+
+@router.post('/exams/{exam_id}/batch-split-preview/{preview_id}/confirm', status_code=202)
+async def confirm_batch_preview(
+    exam_id: str, preview_id: str,
+    file: Annotated[UploadFile, File()], page_ranges: Annotated[str, Form()],
+    ownership_confirmed: Annotated[bool, Form()], db: Session = Depends(get_db),
+    user: User = Depends(require_instructor),
+    manual_marking: Annotated[bool, Form()] = False,
+):
+    from starlette.concurrency import run_in_threadpool
+
+    exam = _owned_exam(exam_id, db, user)
+    if not exam:
+        raise HTTPException(404, 'Exam not found.')
+    if not ownership_confirmed:
+        raise HTTPException(422, 'Check the page order and verify which student owns each page before confirming.')
+    try:
+        ranges = json.loads(page_ranges)
+    except json.JSONDecodeError as error:
+        raise HTTPException(422, 'Submit the page ranges as a JSON array of start and end page numbers.') from error
+    scan_intake_service.require_schema(db)
+    scan_intake_service.get_preview(db, exam_id, preview_id)
+    stored = []
+    try:
+        stored = await store_validated_batch([file], UPLOAD_DIR, limits=upload_limits(split_batch=True))
+        if stored[0].extension != '.pdf':
+            raise HTTPException(422, 'Confirm the original combined PDF.')
+        batch, job, created = await run_in_threadpool(
+            scan_intake_service.confirm_preview, db, exam, user, preview_id, stored[0], ranges,
+            manual_marking=manual_marking,
+        )
+        if created:
+            # The committed intake owns the combined PDF even if queue dispatch fails.
+            stored = []
+            if job is not None:
+                job = await run_in_threadpool(dispatch_processing_job, job, db)
+        return {'batch_id': batch.id, 'total_submissions': batch.total_count,
+                'status': batch.status, 'job': job_to_dict(job) if job is not None else None}
+    except UploadValidationError as error:
+        raise HTTPException(error.status_code, error.detail) from error
+    finally:
+        remove_stored_uploads(stored)
+
+
+@router.get('/exams/{exam_id}/batch-split-preview/{preview_id}/roster')
+def scan_preview_roster(exam_id: str, preview_id: str, db: Session = Depends(get_db),
+                        user: User = Depends(require_instructor)):
+    exam = _owned_exam(exam_id, db, user)
+    if not exam:
+        raise HTTPException(404, 'Exam not found.')
+    scan_intake_service.require_schema(db)
+    scan_intake_service.get_preview(db, exam_id, preview_id)
+    students = db.scalars(scan_intake_service.roster_query(exam).order_by(Student.full_name, Student.id))
+    return [{'id': student.id, 'number': student.student_number, 'name': student.full_name} for student in students]
+
+
+@router.put('/exams/{exam_id}/batch-split-preview/{preview_id}/papers/{first}/ownership')
+async def verify_scan_paper(
+    exam_id: str, preview_id: str, first: int, student_id: Annotated[str, Form(min_length=1, max_length=36)],
+    file: Annotated[UploadFile, File()], reference_confirmed: Annotated[bool, Form()],
+    db: Session = Depends(get_db), user: User = Depends(require_instructor),
+):
+    from starlette.concurrency import run_in_threadpool
+
+    exam = _owned_exam(exam_id, db, user)
+    if not exam:
+        raise HTTPException(404, 'Exam not found.')
+    if not reference_confirmed:
+        raise HTTPException(422, 'Confirm the reference is an independently verified copy for this roster student.')
+    scan_intake_service.require_schema(db)
+    scan_intake_service.get_preview(db, exam_id, preview_id)
+    stored = None
+    try:
+        stored = await store_validated_upload(file, UPLOAD_DIR)
+        return await run_in_threadpool(scan_intake_service.verify_raster_paper,
+                                       db, exam, user, preview_id, first, student_id, stored)
+    except UploadValidationError as error:
+        raise HTTPException(error.status_code, error.detail) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    finally:
+        if stored is not None:
+            remove_stored_uploads([stored])

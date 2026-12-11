@@ -1,4 +1,5 @@
 const {test,expect}=require('@playwright/test');
+const {answerWorkspaceDialog}=require('./fixtures/workspace-dialog');
 
 async function fixture(page,{nativeValues=false,missingNumbers=[],legacyZero=false}={}){
   const state={writes:[],requests:0,fail:false,delay:null,missingNumbers,reviewFailed:false,removedQuestions:[],excludedSources:[],failMutation:false,previewDelay:null,mutationDelay:null,graded:false};
@@ -159,8 +160,11 @@ test('extraction workbench keeps all answers and their original evidence in one 
   if(info.project.name==='mobile-chromium'){
     await page.locator('#return-to-answer').click();await expect(page.locator('#extracted-question-q1 h3')).toBeFocused();
   }
-  let prompts=0;page.on('dialog',dialog=>{prompts++;dialog.dismiss();});
-  await page.locator('#go-grading').click();await expect(page).toHaveURL(/extraction.html/);expect(prompts).toBe(1);
+  await page.locator('#go-grading').click();
+  await expect(page.locator('.workspace-dialog[open]')).toHaveCount(1);
+  await answerWorkspaceDialog(page,'cancel');
+  await expect(page).toHaveURL(/extraction.html/);
+  await expect(page.locator('[data-source="zero"] textarea')).toHaveValue('Keep this unsaved answer');
   expect(state.writes).toHaveLength(0);
 });
 
@@ -189,12 +193,11 @@ test('missing-answer notice names the exact question and jumps there without cha
   await expect(page.locator('#missing-answers [data-missing-question]')).toHaveCount(1);
   await expect(page.locator('#start-grading')).toBeDisabled();
   await page.getByText('Student identity',{exact:true}).click();await page.locator('#identity-name').fill('Retain this unsaved identity correction');
-  let prompts=0;page.on('dialog',dialog=>{prompts++;dialog.dismiss();});
   await page.locator('#missing-answers [data-missing-question]').focus();await page.keyboard.press('Enter');
   await expect(page.locator('#extracted-question-q1 h3')).toBeFocused();
   await expect(page.locator('#extracted-question-q1')).toContainText('No answer segment mapped');
   await expect(page.locator('#identity-name')).toHaveValue('Retain this unsaved identity correction');
-  expect(prompts).toBe(0);
+  await expect(page.locator('.workspace-dialog[open]')).toHaveCount(0);
   for(const theme of ['light','dark'])for(const language of ['en','ar']){
     await page.evaluate(({theme,language})=>{MisraTheme.set(theme);localStorage.setItem('misra-language',language);MisraLocale.apply();},{theme,language});
     await expect(page.locator('#missing-answers-title')).toHaveText(language==='ar'?'أسئلة لم تُربط بها إجابة':'Questions without a mapped answer');
@@ -202,7 +205,11 @@ test('missing-answer notice names the exact question and jumps there without cha
     await page.screenshot({path:`.impeccable/review/missing-answer-20261026/after-${theme}-${language}-${info.project.name}.png`,fullPage:true,animations:'disabled'});
     expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBeTruthy();
   }
-  await page.locator('#go-grading').click();await expect(page).toHaveURL(/extraction\.html/);expect(prompts).toBe(1);
+  await page.locator('#go-grading').click();
+  await expect(page.locator('.workspace-dialog[open]')).toHaveCount(1);
+  await answerWorkspaceDialog(page,'cancel');
+  await expect(page).toHaveURL(/extraction\.html/);
+  await expect(page.locator('#identity-name')).toHaveValue('Retain this unsaved identity correction');
   expect(state.writes).toHaveLength(0);
 });
 

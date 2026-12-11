@@ -47,6 +47,7 @@ from services.auth_dependencies import require_instructor
 from services.audit_service import record_audit_event
 from services.job_queue_service import create_processing_job, job_to_dict
 from services.ocr_service import assert_reprocessing_allowed
+from services.template_review_service import TemplateDecision, save_template_decision
 
 router = APIRouter(prefix="/api", tags=["results"])
 
@@ -229,6 +230,21 @@ def get_extraction_review(
         return build_extraction_review(submission_id, db)
     except ValueError as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
+
+
+@router.put("/submissions/{submission_id}/template-review")
+def update_template_review(
+    submission_id: str, payload: TemplateDecision, response: Response,
+    db: Session = Depends(get_db), user: User = Depends(require_instructor),
+):
+    response.headers["Cache-Control"] = "no-store, max-age=0"
+    submission = _owned_submission(submission_id, db, user)
+    if not submission:
+        raise HTTPException(404, "Submission not found")
+    try:
+        return save_template_decision(db, submission, user.id, payload)
+    except ValueError as error:
+        raise HTTPException(409, str(error)) from error
 
 
 @router.delete("/submissions/{submission_id}")
@@ -718,6 +734,7 @@ def reextract_submission_page(
             page_index,
             payload.question_numbers,
             db,
+            bounding_box=payload.bounding_box,
         )
     except ValueError as error:
         status_code = 404 if "not found" in str(error).lower() else 400
@@ -747,6 +764,7 @@ def confirm_submission_page_reextract(
             payload.segments,
             payload.preview_signature,
             db,
+            capacity_page_reviewed=payload.capacity_page_reviewed,
         )
     except ValueError as error:
         status_code = 404 if "not found" in str(error).lower() else 409

@@ -65,7 +65,10 @@ async function fixture(page,{failSave=false,failApprove=false,holdSave=false,hol
   });
   await page.goto(`/app/${setupRoute?'setup':'index'}.html?exam_id=e`);
   await expect(page.locator('#exam-title')).toHaveText('Synthetic physics pilot');
-  if(setupRoute)await expect(page.locator('#guide-outline')).toBeVisible();
+  if(setupRoute) {
+    await page.getByRole('button',{name:'Continue with saved questions',exact:true}).click();
+    await expect(page.locator('#guide-outline')).toBeVisible();
+  }
   else await page.locator('#sources-link').click();
   return {writes,releaseSave,releaseQuestion,releaseDelete,releaseKey};
 }
@@ -75,7 +78,36 @@ async function questionDeleteAction(page) {
   return action;
 }
 
-async function edit(page) {await page.locator('#author-rubrics').click();await page.locator('[data-guide-question="q"]').first().click();await expect(page.locator('#ac-0-title')).toHaveValue('Work calculation');await page.getByRole('button',{name:'Create editable draft',exact:true}).click();await expect(page.getByRole('button',{name:'Save draft',exact:true})).toBeVisible();}
+async function openCriteria(page) {
+  const criteria=page.locator('.manual-rubric-details');
+  const summary=criteria.locator(':scope > summary');
+  await expect(summary).toBeVisible();
+  if(await criteria.getAttribute('open')===null) await summary.click();
+  return criteria;
+}
+async function reviewGuide(page) {
+  const focusedReview=page.getByRole('button',{name:'Review whole guide',exact:true});
+  const review=await focusedReview.isVisible() ? focusedReview : page.locator('#guide-review-tab');
+  await review.click();
+}
+async function generateRubric(page) {
+  const regeneration=page.locator('details.teacher-regeneration');
+  if(await regeneration.isVisible()) {
+    if(await regeneration.getAttribute('open')===null) await regeneration.locator(':scope > summary').click();
+    await regeneration.getByRole('button',{name:'Generate replacement proposal',exact:true}).click();
+    await answerWorkspaceDialog(page,'confirm');
+  } else {
+    await page.locator('.teacher-helper [data-quick-ai]').click();
+  }
+}
+async function edit(page) {
+  await page.locator('#author-rubrics').click();
+  await page.locator('[data-guide-question="q"]').first().click();
+  await expect(page.locator('#ac-0-title')).toHaveValue('Work calculation');
+  await page.getByRole('button',{name:'Create editable draft',exact:true}).click();
+  await expect(page.getByRole('button',{name:'Save draft',exact:true})).toBeVisible();
+  await openCriteria(page);
+}
 
 test('saved question definition correction stays a draft and preserves the original definition',async({page},info)=>{
   const state=await fixture(page);await edit(page);
@@ -124,7 +156,17 @@ test('guide identifiers and complete mixed-language wording have separate readab
       const bounds=await row.evaluate(el=>{const number=el.querySelector('.guide-question-number'),title=el.querySelector('h4');return{number:number.getBoundingClientRect().toJSON(),title:title.getBoundingClientRect().toJSON(),clipped:title.scrollHeight>title.clientHeight};});
       expect(bounds.number.bottom<=bounds.title.top||
         bounds.number.right<=bounds.title.left||bounds.title.right<=bounds.number.left).toBeTruthy();
-      expect(bounds.clipped).toBeFalsy();
+      if(q.question_text.length>180){
+        const fullQuestion=row.locator('.guide-full-question');
+        await fullQuestion.locator('summary').press('Enter');
+        await expect(fullQuestion.locator('p')).toBeVisible();
+        await expect(fullQuestion.locator('p')).toHaveText(q.question_text);
+        await fullQuestion.locator('summary').press('Enter');
+        await expect(fullQuestion.locator('p')).toBeHidden();
+      }else{
+        expect(bounds.clipped).toBeFalsy();
+        await expect(row.locator('.guide-full-question')).toHaveCount(0);
+      }
       await expect(row.getByRole('button',{name:`Edit criteria for question ${q.question_number}`,exact:true})).toBeEnabled();
     }
     expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBeTruthy();
@@ -171,10 +213,11 @@ test('late guide loading cannot hide a new question or replace its real edits',a
 test('existing question total can be corrected in its draft without deletion or approval',async({page},info)=>{
   const state=await fixture(page,{initialDraft:true});
   await page.locator('#author-rubrics').click();await page.locator('[data-guide-question="q"]').first().click();
+  await openCriteria(page);
   await page.locator('#rubric-workspace').screenshot({path:`.impeccable/review/draft-total-before-${info.project.name}.png`});
   await expect(page.locator('#author-max')).toHaveValue('2');
   await page.locator('#author-max').fill('4');
-  await expect(page.locator('#author-total')).toHaveText('2 / 4 marks assigned');
+  await expect(page.locator('#author-total')).toHaveText('2 / 4 marks assigned · 2 under');
   await page.getByRole('button',{name:'Save draft',exact:true}).click();
   await expect(page.locator('#author-error')).toContainText('Criteria total 2, but this question is worth 4.');
   expect(state.writes.filter(w=>w.kind==='save')).toHaveLength(0);
@@ -192,6 +235,7 @@ test('existing question total can be corrected in its draft without deletion or 
 test('failed draft total save retains the corrected value and pending saves lock it',async({page})=>{
   const state=await fixture(page,{initialDraft:true,failSave:true,holdSave:true});
   await page.locator('#author-rubrics').click();await page.locator('[data-guide-question="q"]').first().click();
+  await openCriteria(page);
   await page.locator('#author-max').fill('4');await page.locator('#ac-0-points').fill('4');
   await page.getByRole('button',{name:'Save draft',exact:true}).click();
   await expect(page.locator('#author-max')).toBeDisabled();
@@ -204,6 +248,7 @@ test('failed draft total save retains the corrected value and pending saves lock
 
 test('delete question cancels without losing edits, then removes only the chosen draft',async({page})=>{
   const state=await fixture(page,{withSources:true});await page.locator('#author-rubrics').click();await page.locator('[data-guide-question="q"]').first().click();
+  await openCriteria(page);
   await page.locator('#ac-0-title').fill('Unsaved selected question edit');
   await (await questionDeleteAction(page)).click();await answerWorkspaceDialog(page,'cancel');
   await expect(page.locator('#ac-0-title')).toHaveValue('Unsaved selected question edit');expect(state.writes).toHaveLength(0);
@@ -223,6 +268,7 @@ test('deleting the last draft question leaves an actionable empty guide',async({
 
 test('rejected deletion keeps the draft, unsaved criterion and original key text',async({page})=>{
   const state=await fixture(page,{withSources:true,failDelete:true});await page.locator('#author-rubrics').click();await page.locator('[data-guide-question="q"]').first().click();
+  await openCriteria(page);
   await page.locator('#ac-0-title').fill('Keep this unsaved criterion');await (await questionDeleteAction(page)).click();await answerWorkspaceDialog(page,'confirm');
   await expect(page.locator('#author-error')).toContainText('Papers already exist');await expect(page.locator('#ac-0-title')).toHaveValue('Keep this unsaved criterion');
   await expect(page.locator('#native-authoring')).toBeVisible();await expect(page.locator('#author-state')).toContainText('Unsaved');expect(state.writes).toEqual([{kind:'delete',id:'q'}]);
@@ -233,7 +279,7 @@ test('unconfirmed question deletion requires a reload before another write',asyn
   await (await questionDeleteAction(page)).click();await answerWorkspaceDialog(page,'confirm');
   await expect(page.locator('#author-error')).toContainText('Synthetic deletion interruption');await expect(page.locator('#author-state')).toContainText('Change not confirmed');
   await expect(page.locator('[data-author-delete]')).toBeDisabled();await expect(page.locator('#author-new-question')).toBeDisabled();await expect(page.locator('#author-reload')).toBeEnabled();
-  expect(state.writes).toEqual([{kind:'delete',id:'q'}]);await page.locator('#author-reload').click();await expect(page.locator('[data-author-delete]')).toBeEnabled();
+  expect(state.writes).toEqual([{kind:'delete',id:'q'}]);await page.locator('.editor-more-tools>summary').click();await page.locator('#author-reload').click();await expect(page.locator('[data-author-delete]')).toBeEnabled();
 });
 
 test('discard question removes an unsaved addition without an API write',async({page})=>{
@@ -350,6 +396,7 @@ test('focused question replaces the outline and returning saves without approval
   await page.locator('#guide-outline [data-guide-question="q"]').click();
   await expect(page.locator('#guide-outline')).toBeHidden();
   await expect(page.locator('#author-back')).toBeFocused();
+  await openCriteria(page);
   await page.locator('#ac-0-title').fill('Credit for work and units');
   await page.locator('#author-back').click();
   await expect(page.locator('#native-authoring')).toBeHidden();
@@ -366,6 +413,7 @@ test('failed return to whole guide retains the focused question and its edits',a
   const state=await fixture(page,{withSources:true,failSave:true});
   await page.locator('#author-rubrics').click();
   await page.locator('#guide-outline [data-guide-question="q"]').click();
+  await openCriteria(page);
   await page.locator('#ac-0-title').fill('Keep this draft');
   await page.locator('#author-back').click();
   await expect(page.locator('#guide-outline')).toBeHidden();
@@ -377,7 +425,7 @@ test('failed return to whole guide retains the focused question and its edits',a
 
 test('criterion rows retain rules and add/remove restores keyboard focus',async({page})=>{
   const state=await fixture(page,{multipleCriteria:true});await edit(page);
-  await expect(page.getByRole('region',{name:'Scoring criteria'})).toBeVisible();
+  await expect(page.getByRole('heading',{name:'Scoring criteria',exact:true})).toBeVisible();
   await expect(page.locator('#ac-1-scoring')).toHaveValue('binary');
   await page.locator('#ac-1-description').fill('Award this mark for joules (J).');
   await page.getByRole('button',{name:'Add criterion',exact:true}).click();
@@ -400,27 +448,27 @@ test('native rubric draft preserves detailed rules and approval is explicit',asy
   const body=state.writes.find(w=>w.kind==='save').body.rubric;
   expect(body.policy.grading_approach).toBe('strict');expect(body.policy.rounding_tolerance_percent).toBe(1);expect(body.policy.alternative_methods_allowed).toBe(false);
   expect(body.criteria[0].partial_credit_allowed).toBe(false);expect(body.criteria[0].performance_levels).toHaveLength(1);expect(body.criteria[0].common_errors).toHaveLength(1);expect(body.criteria[0].id).toBe('work');expect(state.writes.some(w=>w.kind==='approve')).toBeFalsy();
-  await page.locator('#guide-review-tab').click();await page.locator('#guide-confirm').check();await page.locator('#guide-approve').click();await expect(page.locator('#guide-approval-state')).toContainText('approved');expect(state.writes.filter(w=>w.kind==='approve')).toHaveLength(1);
+  await reviewGuide(page);await page.locator('#guide-confirm').check();await page.locator('#guide-approve').click();await expect(page.locator('#guide-approval-state')).toContainText('approved');expect(state.writes.filter(w=>w.kind==='approve')).toHaveLength(1);
 });
 test('failed save retains inputs and invalid totals cannot be sent',async({page})=>{
-  const state=await fixture(page,{failSave:true});await edit(page);await page.locator('#ac-0-points').fill('1');await page.getByRole('button',{name:'Save draft',exact:true}).click();await expect(page.locator('#ledger-notice')).toContainText('Criteria total');expect(state.writes.some(w=>w.kind==='save')).toBeFalsy();
+  const state=await fixture(page,{failSave:true});await edit(page);await page.locator('#ac-0-points').fill('1');await page.getByRole('button',{name:'Save draft',exact:true}).click();await expect(page.locator('#author-error')).toContainText('Criteria total');expect(state.writes.some(w=>w.kind==='save')).toBeFalsy();
   await page.locator('#ac-0-points').fill('2');await page.locator('#ac-0-title').fill('Retained edit');await page.getByRole('button',{name:'Save draft',exact:true}).click();await expect(page.locator('#rubric-workspace [role="alert"]')).toContainText('Synthetic validation');await expect(page.locator('#ac-0-title')).toHaveValue('Retained edit');await expect(page.locator('#author-state')).toContainText('Unsaved');
 });
 test('approval failure keeps saved draft and does not falsely report approval',async({page})=>{
-  await fixture(page,{failApprove:true});await edit(page);await page.locator('#guide-review-tab').click();await page.locator('#guide-confirm').check();await page.locator('#guide-approve').click();await expect(page.locator('#guide-approval-state')).toContainText('Synthetic approval outage');await expect(page.locator('#guide-approve')).toBeDisabled();await page.locator('#guide-refresh').click();await expect(page.locator('#guide-confirm')).not.toBeChecked();
+  await fixture(page,{failApprove:true});await edit(page);await reviewGuide(page);await page.locator('#guide-confirm').check();await page.locator('#guide-approve').click();await expect(page.locator('#guide-approval-state')).toContainText('Synthetic approval outage');await expect(page.locator('#guide-approve')).toBeDisabled();await page.locator('#guide-refresh').click();await expect(page.locator('#guide-confirm')).not.toBeChecked();
 });
 test('busy and unsaved rubric states protect assessment and task changes',async({page})=>{
   const state=await fixture(page,{holdSave:true});await edit(page);await page.locator('#ac-0-title').fill('Protected');await page.locator('[data-exam="e2"]').click();await answerWorkspaceDialog(page,'cancel');await expect(page.locator('#native-authoring')).toBeVisible();
   await page.getByRole('button',{name:'Save draft',exact:true}).click();await page.locator('[data-exam="e2"]').click();await expect(page.locator('#exam-title')).toHaveText('Synthetic physics pilot');await expect(page.locator('#author-foundations')).toHaveAttribute('disabled','');state.releaseSave();await expect(page.locator('#author-state')).toContainText('Draft saved');
 });
 test('new question requests a real initial draft, not approval',async({page})=>{
-  const state=await fixture(page);await page.locator('#author-rubrics').click();await page.locator('[data-guide-question="q"]').first().click();await expect(page.locator('#ac-0-title')).toBeVisible();await page.locator('#author-new-question').click();await page.locator('#author-question-text').fill('Calculate work for the given force and distance.');await page.locator('#author-max').fill('2');await page.locator('#ac-0-title').fill('Calculation');await page.locator('#ac-0-description').fill('Use the formula and give units');await page.locator('#ac-0-points').fill('2');await page.getByRole('button',{name:'Save draft',exact:true}).click();
+  const state=await fixture(page);await page.locator('#author-rubrics').click();await page.locator('[data-guide-question="q"]').first().click();await expect(page.locator('#ac-0-title')).toHaveValue('Work calculation');await page.locator('#author-new-question').click();await page.locator('#author-question-text').fill('Calculate work for the given force and distance.');await page.locator('#author-max').fill('2');await openCriteria(page);await page.locator('#ac-0-title').fill('Calculation');await page.locator('#ac-0-description').fill('Use the formula and give units');await page.locator('#ac-0-points').fill('2');await page.getByRole('button',{name:'Save draft',exact:true}).click();
   await expect(page.locator('#author-question')).toHaveValue('new');expect(state.writes.find(w=>w.kind==='question').body.approve_initial_rubric).toBe(false);expect(state.writes.some(w=>w.kind==='approve')).toBeFalsy();
 });
 test('answer key is independently saved, guarded and explicitly approved',async({page})=>{
-  const state=await fixture(page);await page.locator('#author-rubrics').click();await page.locator('[data-guide-question="q"]').first().click();await expect(page.locator('#ac-0-title')).toBeVisible();await page.locator('#author-key-section>summary').click();await expect(page.locator('#key-reference')).toBeVisible();await page.locator('#key-reference').fill('W = Fd = 246 J.');
+  const state=await fixture(page);await page.locator('#author-rubrics').click();await page.locator('[data-guide-question="q"]').first().click();await expect(page.locator('#ac-0-title')).toHaveValue('Work calculation');await page.locator('#author-key-section>summary').click();await expect(page.locator('#key-reference')).toBeVisible();await page.locator('#key-reference').fill('W = Fd = 246 J.');
   await page.locator('[data-exam="e2"]').click();await answerWorkspaceDialog(page,'cancel');await expect(page.locator('#key-reference')).toHaveValue('W = Fd = 246 J.');await page.getByRole('button',{name:'Save answer-key draft',exact:true}).click();await expect(page.locator('#answer-key-panel')).toContainText('draft');expect(state.writes.some(w=>w.kind==='key-approve')).toBeFalsy();
-  await page.locator('#guide-review-tab').click();await page.locator('#guide-confirm').check();await page.locator('#guide-approve').click();await expect.poll(()=>state.writes.filter(w=>w.kind==='approve').length).toBe(1);expect(state.writes.filter(w=>w.kind==='key-approve')).toHaveLength(0);
+  await reviewGuide(page);await page.locator('#guide-confirm').check();await page.locator('#guide-approve').click();await expect.poll(()=>state.writes.filter(w=>w.kind==='approve').length).toBe(1);expect(state.writes.filter(w=>w.kind==='key-approve')).toHaveLength(0);
 });
 test('native course library saves notes, reviews text and approves checked pages',async({page},info)=>{
   const state=await fixture(page);await page.locator('#manage-course-library').click();await page.locator('.material-add>summary').click();await page.locator('#material-title').fill('Synthetic teaching notes');await page.locator('#material-text').fill('W = Fd. Work is force times displacement in its direction.');await page.getByRole('button',{name:'Add material draft',exact:true}).click();await expect(page.locator('#native-library')).toContainText('Text draft saved');
@@ -456,8 +504,8 @@ test('defined credit levels require exact unique marks and observable work',asyn
   expect(state.writes.filter(w=>w.kind==='save')).toHaveLength(0);
   await page.locator('#al-0-2-points').fill('0');
   await page.locator('#ac-0-points').fill('1.99');
-  await expect(page.locator('#author-total')).toHaveText('1.99 / 2 marks assigned');
-  await page.locator('#guide-review-tab').click();
+  await expect(page.locator('#author-total')).toHaveText('1.99 / 2 marks assigned · 0.01 under');
+  await reviewGuide(page);
   await expect(page.locator('#guide-review')).toBeHidden();
   await expect(page.locator('#author-error')).toContainText('Criteria total 1.99');
   await page.locator('#ac-0-points').fill('2');
@@ -481,7 +529,7 @@ test('AI preview preserves edits and Tab accepts only a visible field suggestion
   await description.fill('');
   await page.getByText('Give AI an instruction',{exact:true}).click();
   await page.locator('#author-ai-method').fill('Use W = Fd');
-  await page.getByRole('button',{name:'Generate AI draft',exact:true}).click();
+  await generateRubric(page);
   await expect(page.locator('#author-assist-status')).toContainText('Suggestions ready');
   const apply=page.getByRole('button',{name:'Use all suggested criteria',exact:true});
   await expect(apply).toBeFocused();
@@ -507,7 +555,7 @@ test('AI preview preserves edits and Tab accepts only a visible field suggestion
   await page.locator('#author-question-text').fill('Calculate the work and show its direction.');
   await expect(page.locator('#author-assist-status')).toContainText('drafting context changed');
   await expect(page.getByRole('button',{name:'Use all suggested criteria'})).toHaveCount(0);
-  await page.getByRole('button',{name:'Generate AI draft',exact:true}).click();
+  await generateRubric(page);
   await page.getByRole('button',{name:'Use all suggested criteria'}).click();
   await answerWorkspaceDialog(page,'confirm');
   await expect(page.locator('#author-total')).toHaveText('2 / 2 marks assigned');
@@ -517,7 +565,7 @@ test('AI preview preserves edits and Tab accepts only a visible field suggestion
   expect(state.writes.some(w=>w.kind==='approve')).toBeFalsy();
 });
 
-test('generate missing rubrics keeps successful drafts and retries only unfinished questions',async({page})=>{
+test('preparing unfinished scoring rules keeps successful drafts and retries only unfinished questions',async({page})=>{
   const state=await fixture(page);
   const pending=new Set(['q','q-other']), requests=[];
   const correct={scoring_contract:'exact',criteria:[{id:'method',title:'Method',description:'Shows a valid method.',points:2,scoring_type:'binary'}],policy:{}};
@@ -534,21 +582,88 @@ test('generate missing rubrics keeps successful drafts and retries only unfinish
     pending.delete(id);
     return route.fulfill({json:{rubric_version:{question_id:id,status:'draft',rubric_json:correct}}});
   });
-  await page.locator('#guide-review-tab').click();
+  await reviewGuide(page);
   const review=page.locator('#guide-review');
   await expect(review).not.toContainText('Resolve before approval');
-  await review.getByRole('button',{name:'Generate missing rubrics'}).click();
+  const prepare=review.getByRole('button',{name:'Prepare unfinished scoring rules'});
+  await prepare.click();
+  await answerWorkspaceDialog(page,'confirm');
   await expect(review).toContainText('Still to check: 2');
   await expect(review.locator('[data-guide-draft-failures]')).toContainText('Synthetic drafting interruption');
-  await expect(review.getByRole('button',{name:'Open question 2',exact:true})).toBeVisible();
+  await expect(review.getByRole('button',{name:'Review AI suggestions & fix question 2',exact:true})).toBeVisible();
   await expect(page.locator('#guide-approve')).toBeDisabled();
-  await review.getByRole('button',{name:'Generate missing rubrics'}).click();
-  await expect(review.getByRole('button',{name:'Generate missing rubrics'})).toHaveCount(0);
+  await prepare.click();
+  await answerWorkspaceDialog(page,'confirm');
+  await expect(prepare).toHaveCount(0);
   await page.locator('#guide-confirm').check();
   await expect(page.locator('#guide-approve')).toBeEnabled();
   expect(requests).toEqual(['q','q-other','q-other']);
   expect(state.writes.some(w=>w.kind==='approve')).toBeFalsy();
 });
+
+for(const leave of ['button','slow response','lost connection']){
+  test(`scoring preparation restores review after a ${leave}`,async({page},info)=>{
+    await fixture(page,{initialDraft:true});
+    await page.clock.install();
+    const requests=[];
+    let release;
+    const waiting=new Promise(resolve=>{release=resolve;});
+    const criteria=[{id:'method',title:'Method',description:'Shows a valid method.',points:2,scoring_type:'binary'}];
+    const pending={scoring_contract:'needs_exact_scoring',criteria,policy:{}};
+    let finished=false;
+    const rows=()=>['q','q-other'].map((id,i)=>({question_id:id,question_number:String(i+2),question_text:'Synthetic question '+(i+2),
+      max_score:2,rubric_status:'draft',rubric:i===0&&finished?{...pending,scoring_contract:'exact'}:pending,
+      needs_rubric_draft:i!==0||!finished,errors:[],warnings:[],answer_key:{mode:'reference',reference_text:'Synthetic key'},sources:null}));
+    await page.route('**/api/exams/e/marking-guide',route=>route.fulfill({json:{exam_id:'e',review_token:'a'.repeat(64),
+      can_approve:false,pending_count:2,total_marks:4,errors:[],warnings:[],questions:rows()}}));
+    await page.route('**/api/questions/*/draft-missing-rubric',async route=>{
+      const id=new URL(route.request().url()).pathname.split('/')[3];
+      requests.push(id);
+      await waiting;
+      if(leave==='lost connection')return route.abort('timedout');
+      finished=true;
+      return route.fulfill({json:{rubric_version:{question_id:id,status:'draft',rubric_json:{...pending,scoring_contract:'exact'}}}});
+    });
+    await reviewGuide(page);
+    const review=page.locator('#guide-review');
+    const prepare=review.getByRole('button',{name:'Prepare unfinished scoring rules'});
+    await prepare.click();
+    await answerWorkspaceDialog(page,'confirm');
+    await expect(review).toContainText('Drafting question 2 · 1 of 2');
+    await expect(prepare).toBeDisabled();
+    await expect(review.getByRole('button',{name:'Stop waiting'})).toBeVisible();
+    await expect(page.locator('#guide-approve')).toBeDisabled();
+    if(leave==='lost connection'){
+      release();
+      await expect(review).toContainText('The server did not confirm a draft');
+      await expect(review.getByRole('button',{name:'Open question 2',exact:true})).toBeVisible();
+      expect(requests).toEqual(['q']);
+      return;
+    }
+    if(leave==='button')await review.getByRole('button',{name:'Stop waiting'}).click();
+    else await page.clock.fastForward(61_000);
+    await expect(review).toContainText('You can review now');
+    await expect(prepare).toBeDisabled();
+    const open=review.getByRole('button',{name:'Open current question'});
+    await expect(open).toBeVisible();
+    if(leave==='slow response'){
+      const panel=review.getByRole('region',{name:'Draft rubrics with AI'});
+      for(const theme of ['light','dark']){
+        await page.evaluate(value=>MisraTheme.set(value),theme);
+        expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBeTruthy();
+        await panel.screenshot({path:`.impeccable/review/rubric-wait-${theme}-${info.project.name}.png`,animations:'disabled'});
+      }
+    }
+    await open.click();
+    const description=page.locator('#ac-0-description');
+    await page.locator('.manual-rubric-details>summary').click();
+    await description.fill('Keep this unsaved criterion.');
+    release();
+    await expect(page.locator('#guide-outline [data-guide-draft-status]')).toContainText('1 rubric saved for review.');
+    await expect(description).toHaveValue('Keep this unsaved criterion.');
+    expect(requests).toEqual(['q']);
+  });
+}
 
 test('the rubric assistant uses the current key and drops previews when key history changes',async({page})=>{
   const state=await fixture(page,{initialDraft:true});
@@ -563,12 +678,12 @@ test('the rubric assistant uses the current key and drops previews when key hist
   await page.locator('.key-history>summary').click();
   await page.getByRole('button',{name:'Version 1 · superseded',exact:true}).click();
   await expect(page.locator('#key-reference')).toHaveValue('Older answer.');
-  await page.getByRole('button',{name:'Generate AI draft',exact:true}).click();
+  await generateRubric(page);
   await expect(page.locator('#author-assist-status')).toContainText('Open the current answer-key version');
   expect(state.writes).toHaveLength(0);
   await page.locator('.key-history>summary').click();
   await page.getByRole('button',{name:'Version 2 · approved',exact:true}).click();
-  await page.getByRole('button',{name:'Generate AI draft',exact:true}).click();
+  await generateRubric(page);
   await expect(page.getByRole('region',{name:'AI proposal'})).toBeVisible();
   await page.locator('.key-history>summary').click();
   await page.getByRole('button',{name:'Version 1 · superseded',exact:true}).click();
@@ -596,15 +711,16 @@ test('a key changed in another tab can reload without losing rubric edits',async
   });
   await page.locator('#author-rubrics').click();
   await page.locator('#guide-outline [data-guide-question="q"]').click();
+  await openCriteria(page);
   await page.locator('#ac-0-description').fill('Keep this unsaved definition.');
   revision='b'.repeat(64);
-  await page.getByRole('button',{name:'Generate AI draft',exact:true}).click();
+  await generateRubric(page);
   await expect(page.locator('#author-assist-status')).toContainText('The saved key changed');
   await expect(page.getByRole('region',{name:'AI proposal'})).toHaveCount(0);
   await page.getByRole('button',{name:'Reload answer key',exact:true}).click();
   await expect(page.locator('#key-reference')).toHaveValue('Updated answer.');
   await expect(page.locator('#ac-0-description')).toHaveValue('Keep this unsaved definition.');
-  await page.getByRole('button',{name:'Generate AI draft',exact:true}).click();
+  await generateRubric(page);
   await expect(page.getByRole('region',{name:'AI proposal'})).toContainText('Updated method');
   await page.route('**/api/questions/q/answer-key-versions/key-draft',route=>{
     expect(route.request().postDataJSON()).toMatchObject({
@@ -613,7 +729,7 @@ test('a key changed in another tab can reload without losing rubric edits',async
     return route.fulfill({status:409,json:{detail:{code:'answer_key_changed'}}});
   });
   await page.locator('#key-reference').fill('Keep this unsaved answer key.');
-  await page.getByRole('button',{name:'Generate AI draft',exact:true}).click();
+  await generateRubric(page);
   await expect(page.locator('#author-assist-status')).toContainText('Keep a copy of your edits');
   await expect(page.locator('#key-reference')).toHaveValue('Keep this unsaved answer key.');
   await expect(page.getByRole('region',{name:'AI proposal'})).toHaveCount(0);
@@ -631,14 +747,14 @@ test('a failed draft retries safely and Tab fills an imported question without s
     ]}}});
   });
   await page.locator('#guide-outline [data-guide-question="q"]').click();
-  await page.getByRole('button',{name:'Generate AI draft',exact:true}).click();
+  await generateRubric(page);
   const accept=page.getByRole('button',{name:'Use all suggested criteria',exact:true});
   await expect(accept).toBeFocused();
-  await page.getByRole('button',{name:'Generate again',exact:true}).click();
+  await generateRubric(page);
   await expect(page.locator('#author-assist-status')).toContainText('The draft assigned 1 of 2 marks.');
   await expect(accept).toHaveCount(0);
   await expect(page.locator('#author-question-text')).toHaveValue('Calculate work for 82 N acting through 3 m.');
-  await page.getByRole('button',{name:'Retry AI draft',exact:true}).click();
+  await generateRubric(page);
   await expect(accept).toBeFocused();
   await expect(page.locator('#builder-tab-hint')).toHaveText('Tab to accept');
   for(const theme of ['light','dark']){
@@ -665,7 +781,7 @@ test('a key change discards a pending AI preview',async({page})=>{
       {id:'work',title:'Work calculation',description:'Uses the previous key.',points:2,scoring_type:'binary',performance_levels:[]},
     ]}}});
   });
-  await page.getByRole('button',{name:'Generate AI draft'}).click();
+  await generateRubric(page);
   await expect.poll(()=>started).toBe(true);
   await page.locator('#answer-key-panel').dispatchEvent('input');
   release();
@@ -674,18 +790,18 @@ test('a key change discards a pending AI preview',async({page})=>{
   await expect(page.locator('#ac-0-description')).toHaveValue('Use W = Fd with units');
 });
 test('uncertain new-question acceptance blocks duplicate creation until reloaded',async({page})=>{
-  const state=await fixture(page,{failCreate:true});await page.locator('#author-rubrics').click();await page.locator('[data-guide-question="q"]').first().click();await expect(page.locator('#ac-0-title')).toBeVisible();await page.locator('#author-new-question').click();await page.locator('#author-question-text').fill('Synthetic new question');await page.locator('#ac-0-title').fill('Work');await page.locator('#ac-0-description').fill('Credit for the result');await page.getByRole('button',{name:'Save draft',exact:true}).click();await expect(page.locator('#author-state')).toContainText('Reload questions');await expect(page.getByRole('button',{name:'Save draft',exact:true})).toBeDisabled();expect(state.writes.filter(w=>w.kind==='question')).toHaveLength(1);
+  const state=await fixture(page,{failCreate:true});await page.locator('#author-rubrics').click();await page.locator('[data-guide-question="q"]').first().click();await expect(page.locator('#ac-0-title')).toHaveValue('Work calculation');await page.locator('#author-new-question').click();await page.locator('#author-question-text').fill('Synthetic new question');await openCriteria(page);await page.locator('#ac-0-title').fill('Work');await page.locator('#ac-0-description').fill('Credit for the result');await page.getByRole('button',{name:'Save draft',exact:true}).click();await expect(page.locator('#author-state')).toContainText('Reload questions');await expect(page.getByRole('button',{name:'Save draft',exact:true})).toBeDisabled();expect(state.writes.filter(w=>w.kind==='question')).toHaveLength(1);
 });
 
 test('source-led whole guide has one approval and automatically saves edited credit',async({page},info)=>{
   const state=await fixture(page,{withSources:true});await expect(page.locator('#guide-sources-stage')).toBeVisible();await expect(page.locator('#assessment-sources-host')).toContainText('Synthetic chapter: work and energy');await expect(page.locator('[data-default-approve]')).toBeHidden();
   await page.evaluate(()=>window.scrollTo(0,0));await page.screenshot({path:`.impeccable/review/assessment-guide-sources-${info.project.name}.png`,fullPage:true,animations:'disabled'});await page.locator('#theme').click();await page.screenshot({path:`.impeccable/review/assessment-guide-sources-dark-${info.project.name}.png`,fullPage:true,animations:'disabled'});await page.locator('#theme').click();
   await page.locator('#author-rubrics').click();await expect(page.locator('#guide-outline')).toContainText('equal force-distance');await expect(page.locator('#native-authoring')).toBeHidden();await expect(page.locator('#guide-total')).toContainText('2 questions');await page.evaluate(()=>window.scrollTo(0,0));await page.screenshot({path:`.impeccable/review/assessment-guide-outline-${info.project.name}.png`,fullPage:true,animations:'disabled'});await page.locator('#theme').click();await page.screenshot({path:`.impeccable/review/assessment-guide-outline-dark-${info.project.name}.png`,fullPage:true,animations:'disabled'});await page.locator('#theme').click();
-  await page.locator('#guide-outline [data-guide-question="q"]').click();await expect(page.locator('[data-author-approve]')).toHaveCount(0);await page.locator('#ac-0-title').fill('Correct method and units');await page.locator('#guide-review-tab').click();await expect(page.locator('#guide-review')).toBeVisible();expect(state.writes.filter(w=>w.kind==='save')).toHaveLength(1);expect(state.writes.filter(w=>w.kind==='approve')).toHaveLength(0);await expect(page.locator('#guide-approve')).toBeDisabled();await page.locator('#guide-expand').click();await expect(page.locator('#guide-expand')).toHaveAttribute('aria-expanded','true');await expect(page.locator('#guide-review-content')).toContainText('Synthetic chapter: work and energy');await expect(page.locator('#guide-review-content')).toContainText('Correct method and units');
+  await page.locator('#guide-outline [data-guide-question="q"]').click();await expect(page.locator('[data-author-approve]')).toHaveCount(0);await openCriteria(page);await page.locator('#ac-0-title').fill('Correct method and units');await reviewGuide(page);await expect(page.locator('#guide-review')).toBeVisible();expect(state.writes.filter(w=>w.kind==='save')).toHaveLength(1);expect(state.writes.filter(w=>w.kind==='approve')).toHaveLength(0);await expect(page.locator('#guide-approve')).toBeDisabled();await page.locator('#guide-expand').click();await expect(page.locator('#guide-expand')).toHaveAttribute('aria-expanded','true');await expect(page.locator('#guide-review-content')).toContainText('Synthetic chapter: work and energy');await expect(page.locator('#guide-review-content')).toContainText('Correct method and units');
   await page.locator('.guide-credit-review>summary').filter({hasText:'Evidence and common mistakes'}).first().click();await expect(page.locator('#guide-review-content')).toContainText('Full or zero');await expect(page.locator('#guide-review-content')).toContainText('Arithmetic error');await expect(page.locator('#guide-review-content')).toContainText('Equivalent rearrangement');await page.locator('.guide-credit-review>summary').filter({hasText:'Retained rubric references & notes'}).first().click();await expect(page.locator('#guide-review-content')).toContainText('Synthetic instructor note');await expect(page.locator('#guide-review-content')).toContainText('Equivalent force-distance product');await expect(page.locator('#guide-review-content')).toContainText('image text required');expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBeTruthy();await page.evaluate(()=>window.scrollTo(0,0));await page.screenshot({path:`.impeccable/review/assessment-guide-review-${info.project.name}.png`,fullPage:true,animations:'disabled'});await page.locator('#theme').click();await page.screenshot({path:`.impeccable/review/assessment-guide-review-dark-${info.project.name}.png`,fullPage:true,animations:'disabled'});
   await page.locator('#guide-confirm').check();await page.locator('#guide-approve').click();await expect(page.locator('#guide-approval-state')).toContainText('approved');expect(state.writes.filter(w=>w.kind==='approve')).toHaveLength(1);expect(state.writes.filter(w=>w.kind==='key-approve')).toHaveLength(0);
 });
 
 test('invalid unsaved criteria keep the instructor in editing and never approve',async({page})=>{
-  const state=await fixture(page,{withSources:true});await page.locator('#author-rubrics').click();await page.locator('#guide-outline [data-guide-question="q"]').click();await page.locator('#ac-0-points').fill('1');await page.locator('#guide-review-tab').click();await expect(page.locator('#guide-review')).toBeHidden();await expect(page.locator('#author-error')).toContainText('Criteria total');await expect(page.locator('#ac-0-points')).toHaveValue('1');expect(state.writes.filter(w=>w.kind==='approve')).toHaveLength(0);
+  const state=await fixture(page,{withSources:true});await page.locator('#author-rubrics').click();await page.locator('#guide-outline [data-guide-question="q"]').click();await openCriteria(page);await page.locator('#ac-0-points').fill('1');await reviewGuide(page);await expect(page.locator('#guide-review')).toBeHidden();await expect(page.locator('#author-error')).toContainText('Criteria total');await expect(page.locator('#ac-0-points')).toHaveValue('1');expect(state.writes.filter(w=>w.kind==='approve')).toHaveLength(0);
 });

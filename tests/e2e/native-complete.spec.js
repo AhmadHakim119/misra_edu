@@ -1,7 +1,7 @@
 const {answerWorkspaceDialog}=require('./fixtures/workspace-dialog');
 const {test,expect}=require('@playwright/test');
 const {staticWorkspace}=require('./fixtures/static-workspace');
-async function fixture(page,{graded=true,failCorrection=false,admin=false,pageCount=1}={}){
+async function fixture(page,{graded=true,failCorrection=false,admin=false,pageCount=1,missingSource=false}={}){
   await staticWorkspace(page);
   const state={writes:[],graded,approved:true,reviewed:false,text:'W = F + d',name:'Synthetic student',number:'TEST01',teacherActive:true};
   const rubric={schema_version:2,max_score:2,criteria:[{id:'work',title:'Correct work calculation',description:'Use W = Fd and report joules.',points:2,scoring_type:'scaled',partial_credit_allowed:true,performance_levels:[
@@ -14,7 +14,11 @@ async function fixture(page,{graded=true,failCorrection=false,admin=false,pageCo
   const answer=()=>({id:'a',submission_id:'s',question_id:'q',score:state.graded?1:null,max_score:2,needs_review:state.graded&&!state.reviewed,review_status:state.reviewed?'approved':'pending',raw_ocr_text:state.text,reasoning:'The formula should multiply force and displacement.',feedback:'Check the formula.',criteria_scores:state.graded?[{criterion_id:'work',points_earned:1,max_points:2,feedback:'Method needs checking.',evidence_refs:['source:seg'],reference_refs:['key:k']}]:[],grading_raw_response:state.graded?{grading_run_id:'run',grading_package:{rubric,answer_key:{reference_text:'W = Fd = 246 J.'},policy:{},course_references:{mode:'disabled',passages:[]}},verification:{status:'needs_review',summary:'Check formula support.',criteria:[{criterion_id:'work',verdict:'needs_review',explanation:'The formula was not correctly applied.'}]}}:{}});
   const question={id:'q',question_number:'1',question_text:'Calculate work for 82 N acting through 3 m.',max_score:2};
   const job={id:'job',exam_id:'e',submission_id:'s',job_type:'ocr_submission',status:'completed',progress_percent:100,progress_message:'Synthetic extraction completed.'};
-  const report=()=>({submission:submission(),questions:[{question,answer:answer(),sources:[{id:'seg',page_index:0,extracted_text:state.text,ocr_segment:{}}],mapping_flags:[]}],unmatched_segments:[],coverage:{issues:[]},readiness:{bulk_grading_allowed:true,can_reprocess:!state.graded,blocking_reasons:[]}});
+  const report=()=>{
+    const missing=missingSource&&!state.recovered;
+    const capacityPending=state.capacityPage&&!state.capacityReviewed;
+    return {submission:submission(),questions:[{question,answer:missing?null:answer(),sources:missing?[]:[{id:'seg',page_index:0,extracted_text:state.text,ocr_segment:{}}],mapping_flags:[]}],unmatched_segments:[],coverage:{issues:capacityPending?[{code:'ocr_capacity_page_requires_review',page_index:0,message:'Page 1 exceeded local OCR capacity.'}]:[]},readiness:{bulk_grading_allowed:!missing&&!capacityPending,can_reprocess:!state.graded,blocking_reasons:capacityPending?['Check the original page.']:[],missing_question_numbers:missing?['1']:[]}};
+  };
   await page.route('**/api/**',async route=>{const req=route.request(),path=new URL(req.url()).pathname.replace('/api',''),method=req.method();let body={};
     if(method!=='GET')state.writes.push({path,body:req.headers()['content-type']?.includes('application/json')?req.postDataJSON():null});
     if(path==='/auth/me')body={id:'u',role:admin?'admin':'teacher',full_name:'Synthetic instructor'};
@@ -41,8 +45,8 @@ async function fixture(page,{graded=true,failCorrection=false,admin=false,pageCo
     else if(path.endsWith('/extraction-review'))body=report();
     else if(path==='/answer-sources/seg/text'){if(failCorrection)return route.fulfill({status:409,json:{detail:'Synthetic transcription conflict'}});state.text=req.postDataJSON().text;body=report();}
     else if(path.endsWith('/metadata')){state.name=req.postDataJSON().student_name;state.number=req.postDataJSON().student_number;body={submission:submission()};}
-    else if(path.endsWith('/reextract'))body={question_numbers:['1'],segments:[{question_number:'1',text:'Synthetic recovered answer'}],preview_signature:'synthetic-preview'};
-    else if(path.endsWith('/confirm-reextract'))body=report();
+    else if(path.endsWith('/reextract'))body={page_index:Number(path.split('/').at(-2)),question_numbers:['1'],segments:[{question_number:'1',text:'Synthetic recovered answer',bounding_box:req.postDataJSON().bounding_box}],preview_signature:'synthetic-preview'};
+    else if(path.endsWith('/confirm-reextract')){const submitted=req.postDataJSON();if(missingSource){state.recovered=true;state.text=submitted.segments[0].text;}if(submitted.capacity_page_reviewed)state.capacityReviewed=true;body=report();}
     else if(path.includes('/pages/'))return route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="600" height="800"><rect width="600" height="800" fill="white"/><text x="40" y="100" font-size="24">Synthetic handwriting: W = Fd</text></svg>'});
     else if(path.endsWith('/source-locations'))body={sources:{}};
     else if(path==='/submissions/s/grade'){state.graded=true;body={submission_id:'s',job:{...job,job_type:'grade_submission'}};}
@@ -100,7 +104,8 @@ test('approved guide can be reopened without discarding its saved criteria',asyn
     state.writes.push({path:'/exams/e/marking-guide/reopen',body:route.request().postDataJSON()});
     await route.fulfill({json:{exam_id:'e',draft_version_ids:['draft'],message:'Guide reopened with saved correction drafts.'}});
   });
-  await page.goto('/app/setup.html?exam_id=e');await page.locator('#guide-review-tab').click();
+  await page.goto('/app/setup.html?exam_id=e');
+  await page.getByRole('button',{name:'Review saved guide',exact:true}).click();
   await page.locator('#guide-reopen').click();await answerWorkspaceDialog(page,'confirm');
   await expect(page.locator('#guide-approval-state')).toContainText('reopened');
   expect(state.writes.find(w=>w.path.endsWith('/reopen')).body).toEqual({review_token:'a'.repeat(64),confirm_reviewed:true});
@@ -224,8 +229,9 @@ test('review shows criterion and evidence labels and restores a paper from its c
         evidence_refs:['source:internal-segment-id'],reference_refs:['material:internal-material-id']}]}}],
   }}));
   await page.goto('/app/grading.html?exam_id=e&submission_id=s&question_id=q');
-  const explanation=page.getByRole('region',{name:'Review explanation'});
-  await expect(explanation).toContainText('Method credit uncertain · Work formula');
+  const explanation=page.getByRole('region',{name:'AI review summary'});
+  await expect(explanation).toContainText('Work formula');
+  await expect(explanation).toContainText('Method credit uncertain');
   await expect(explanation).toContainText('Student work · Course material');
   await expect(explanation).not.toContainText(/internal/);
   await expect(page).toHaveURL(/\/app\/grading\.html$/);
@@ -365,6 +371,19 @@ test('stopped grading offers continuation with the saved setup while work remain
   expect(state.writes).toEqual([]);
 });
 
+test('a local capacity limit opens manual marking for the ungraded answer',async({page})=>{
+  const state=await fixture(page,{graded:false});
+  state.gradingJob={id:'limited-job',exam_id:'e',submission_id:'s',job_type:'grade_submission',status:'completed',
+    manual_marking_count:1,progress_percent:100,progress_message:'Some answers exceeded Ollama’s capacity. Open the paper and use Mark by question for the ungraded answers.'};
+  await page.goto('/app/grading.html?exam_id=e&submission_id=s');
+  const grading=page.locator('#grading-run');
+  await expect(grading.getByRole('heading',{name:'Manual marking needed'})).toBeVisible();
+  const mark=grading.getByRole('link',{name:'Mark by question'});
+  await expect(mark).toHaveAttribute('href',/submission_id=s&view=manual&question_id=q$/);
+  await expect(grading).not.toContainText('Retry safely');
+  expect(state.writes).toEqual([]);
+});
+
 test('View and grade resumes the stopped job from the paper',async({page},info)=>{
   const state=await fixture(page);
   state.gradingJob={id:'stopped-job',exam_id:'e',submission_id:'s',job_type:'grade_submission',status:'stopped'};
@@ -391,6 +410,23 @@ test('View and grade resumes the stopped job from the paper',async({page},info)=
   await expect(page.locator('#instructor-score')).toHaveValue('1');
   expect(state.writes.some(write=>write.path.endsWith('/grade'))).toBe(false);
   expect(retries).toBe(2);
+});
+
+test('extraction reconnects and displays saved OCR without a page reload', async ({page}) => {
+  const state = await fixture(page, {graded: false});
+  let reads = 0;
+  await page.route('**/api/submissions/s/jobs?*', route => {
+    reads++;
+    if (reads === 1) return route.fulfill({status: 503, json: {detail: 'Synthetic progress outage'}});
+    state.text = 'Saved OCR after reconnect';
+    return route.fulfill({json: [{id: 'ocr', status: 'completed', job_type: 'ocr_submission'}]});
+  });
+  await page.goto('/app/extraction.html?exam_id=e&submission_id=s');
+  await expect(page.locator('#extraction-error')).toContainText('Reconnecting');
+  const workspace = await page.locator('.workspace-header').elementHandle();
+  await expect(page.locator('#mapping-host textarea').first()).toHaveValue('Saved OCR after reconnect', {timeout: 12_000});
+  expect(await workspace.evaluate(header => header === document.querySelector('.workspace-header'))).toBe(true);
+  expect(reads).toBeGreaterThan(1);
 });
 
 test('one-answer grading advances through its phases and reloads saved marks after a failed poll',async({page},info)=>{
@@ -444,6 +480,105 @@ test('page recovery must be previewed again after changing original pages',async
   await page.locator('#recover-page').click();await page.locator('#confirm-recovery').click();await expect.poll(()=>state.writes.some(w=>w.path.endsWith('/pages/1/confirm-reextract'))).toBe(true);
 });
 
+test('slow page recovery keeps navigation available and discards an old page preview', async ({page}, info) => {
+  await fixture(page, {graded: false, pageCount: 2});
+  let finishReading;
+  const reading = new Promise(resolve => { finishReading = resolve; });
+  await page.route('**/api/submissions/s/pages/0/reextract', async route => {
+    await reading;
+    await route.fulfill({json: {page_index: 0, segments: [{question_number: '1', text: 'Old page answer'}]}});
+  });
+  await page.goto('/app/extraction.html?exam_id=e&submission_id=s');
+  if (info.project.name.startsWith('mobile')) await page.evaluate(() => MisraTheme.set('dark'));
+  await expect(page.getByRole('button', {name: 'Re-extract whole paper'})).toBeEnabled();
+  await page.getByText('Recover missing answers on this page', {exact: true}).click();
+  await page.locator('#recovery-questions input').check();
+  await page.locator('#recover-page').click();
+  try {
+    await expect(page.locator('#recover-page')).toBeDisabled();
+    await expect(page.locator('main[inert]')).toHaveCount(0);
+    await expect(page.locator('#recovery-preview')).toContainText('Reading selected answers');
+    await expect(page.locator('#paper-viewport')).toHaveCSS('max-height', 'none');
+    await expect(page.locator('#paper-viewport')).toHaveCSS('overflow-y', 'visible');
+    await page.locator('#page-recovery').screenshot({path: info.outputPath('page-recovery-pending.png'), animations: 'disabled'});
+    await page.locator('#page-next').click();
+    await expect(page.locator('#extraction-page')).toContainText('2 / 2');
+  } finally {
+    finishReading();
+  }
+  await expect(page.locator('#recover-page')).toBeEnabled();
+  await expect(page.locator('#confirm-recovery')).toBeHidden();
+  await expect(page.locator('#recovery-preview')).toBeEmpty();
+  await page.route('**/api/submissions/s/pages/1/reextract', route => route.fulfill({
+    status: 502, json: {detail: 'Synthetic OCR timeout'},
+  }));
+  await page.locator('#recover-page').click();
+  await expect(page.locator('#recovery-preview')).toContainText('Synthetic OCR timeout');
+  await expect(page.locator('#recover-page')).toBeEnabled();
+  await expect(page.locator('#page-prev')).toBeEnabled();
+});
+
+test('drawn box recovers a missing answer without an existing OCR source', async ({page}, info) => {
+  const state=await fixture(page,{graded:false,missingSource:true});
+  await page.goto('/app/extraction.html?exam_id=e&submission_id=s');
+  const mobile=info.project.name.startsWith('mobile');
+  if(mobile)await page.evaluate(()=>MisraTheme.set('dark'));
+  await expect(page.locator('#missing-answers')).toContainText('Question 1');
+  await page.getByText('Recover missing answers on this page',{exact:true}).click();
+  const start=page.getByRole('button',{name:'Draw answer box'}), layer=page.locator('#evidence-boxes');
+  await start.click();
+  await expect(page.locator('#recovery-preview')).toContainText('Select one question');
+  await page.locator('#recovery-questions input').check();
+  await expect.poll(()=>page.locator('#extraction-image').evaluate(image=>image.complete&&image.naturalWidth>0)).toBe(true);
+  await start.click();
+  await expect(layer).toHaveClass(/highlight-drawing/);
+  await expect(page.locator('#recover-page')).toBeDisabled();
+  if(mobile)await layer.press('ArrowRight');
+  else{
+    await layer.scrollIntoViewIfNeeded();
+    const rect=await layer.boundingBox();
+    await page.mouse.move(rect.x+rect.width*.22,rect.y+rect.height*.38);
+    await page.mouse.down();
+    await page.mouse.move(rect.x+rect.width*.76,rect.y+rect.height*.56,{steps:5});
+    await page.mouse.up();
+  }
+  await expect(page.locator('[data-recovery-box]')).toBeVisible();
+  await page.locator('#paper-viewport').screenshot({path:info.outputPath('recovery-answer-box.png'),animations:'disabled'});
+  await page.locator('#recover-page').click();
+  await expect(page.getByRole('button',{name:'Save recovered answers'})).toBeVisible();
+  const first=state.writes.find(entry=>entry.path.endsWith('/reextract')).body;
+  expect(first.question_numbers).toEqual(['1']);
+  expect(first.bounding_box.width).toBeGreaterThan(.4);
+  expect(first.bounding_box.height).toBeLessThan(.3);
+  await layer.press('ArrowRight');
+  await expect(page.getByRole('button',{name:'Save recovered answers'})).toBeHidden();
+  await page.locator('#recover-page').click();
+  await page.getByRole('button',{name:'Save recovered answers'}).click();
+  await expect(page.locator('#mapping-host textarea')).toHaveValue('Synthetic recovered answer');
+  const confirmed=state.writes.find(entry=>entry.path.endsWith('/confirm-reextract')).body;
+  expect(confirmed.segments[0].bounding_box.x).toBeGreaterThan(first.bounding_box.x);
+});
+
+test('OCR capacity requires a separate original-page check before grading',async({page},info)=>{
+  const state=await fixture(page,{graded:false,missingSource:true});
+  state.capacityPage=true;
+  await page.goto('/app/extraction.html?exam_id=e&submission_id=s');
+  if(info.project.name.startsWith('mobile'))await page.evaluate(()=>MisraTheme.set('dark'));
+  await expect(page.locator('#coverage-host')).toContainText('Page 1 exceeded local OCR capacity.');
+  await expect(page.locator('#start-grading')).toBeDisabled();
+  await page.getByText('Recover missing answers on this page',{exact:true}).click();
+  await page.locator('#recovery-questions input').check();
+  await page.locator('#recover-page').click();
+  const checked=page.getByLabel('I checked the entire original page and accounted for all visible answers.');
+  await expect(checked).toBeVisible();
+  await expect(checked).not.toBeChecked();
+  await page.locator('#page-recovery').screenshot({path:info.outputPath('capacity-recovery.png'),animations:'disabled'});
+  await checked.check();
+  await page.getByRole('button',{name:'Save recovered answers'}).click();
+  await expect(page.locator('#start-grading')).toBeEnabled();
+  expect(state.writes.find(entry=>entry.path.endsWith('/confirm-reextract')).body.capacity_page_reviewed).toBe(true);
+});
+
 test('admin creates accounts, changes access, resets passwords and recovers jobs',async({page},info)=>{
   const state=await fixture(page,{admin:true});await page.goto('/app/admin.html');await expect(page.locator('#admin-instructors')).toContainText('Synthetic teacher');
   await page.getByText('Create instructor account',{exact:true}).click();await page.locator('#create-instructor [name=full_name]').fill('Synthetic new teacher');await page.locator('#create-instructor [name=email]').fill('new@example.edu');await page.locator('#create-instructor [name=temporary_password]').fill('Synthetic-Only-123');await page.getByRole('button',{name:'Create instructor',exact:true}).click();await expect(page.locator('#native-page-notice')).toContainText('created');
@@ -457,28 +592,28 @@ test('native activity obeys the live API job limit',async({page})=>{
   await fixture(page);await page.goto('/app/activity.html?exam_id=e');await expect(page.locator('#activity-host')).toContainText('Synthetic extraction completed');await expect(page.locator('#activity-error')).toBeEmpty();
 });
 
-test('Activity stops a grading job once through an app dialog and keeps progress left-to-right',async({page},info)=>{
+test('Activity cancels a grading job once after the undo window and keeps progress left-to-right',async({page},info)=>{
   await fixture(page);
-  let state='processing', stops=0;
+  let state='processing', cancels=0;
   const grading={id:'running',job_type:'grade_submission',submission_id:'s',exam_id:'e',progress_percent:0};
   await page.route('**/api/jobs?*',route=>route.fulfill({json:{items:[{...grading,status:state},
-    {...grading,id:'old-failed',status:'failed'}],active_count:state==='stopped'?0:1}}));
-  await page.route('**/api/jobs/running/stop',route=>{stops++;state='stopping';return route.fulfill({status:202,json:{...grading,status:state}});});
+    {...grading,id:'old-failed',status:'failed'}],active_count:state==='cancelled'?0:1}}));
+  await page.route('**/api/jobs/running/control/cancel',route=>{cancels++;state='cancelling';return route.fulfill({status:202,json:{...grading,status:state}});});
   await page.goto('/app/activity.html');
-  const stop=page.getByRole('button',{name:'Stop grading'});
+  const cancel=page.getByRole('button',{name:'Cancel activity'});
   await expect(page.getByRole('progressbar')).toHaveAttribute('value','0');
   await expect(page.getByRole('progressbar')).toHaveAttribute('dir','ltr');
   await expect(page.getByRole('button',{name:'Retry safely'})).toHaveCount(0);
-  await stop.click();
-  await expect(page.getByRole('dialog',{name:'Stop grading this paper?'})).toBeVisible();
+  await cancel.click();
+  const undo=page.getByRole('button',{name:'Undo',exact:true});
+  await expect(undo).toBeVisible();
   await page.screenshot({path:`.impeccable/review/grading-stop-${info.project.name}.png`,animations:'disabled'});
-  await page.keyboard.press('Escape');
-  await expect(stop).toBeFocused();expect(stops).toBe(0);
-  await stop.click();await answerWorkspaceDialog(page,'confirm');
-  await expect(page.getByText('Stopping…',{exact:true})).toBeVisible();
-  await expect(stop).toHaveCount(0);expect(stops).toBe(1);
-  state='stopped';await page.getByRole('button',{name:'Refresh',exact:true}).click();
-  await expect(page.getByRole('button',{name:'Resume grading'})).toBeVisible();
+  await undo.click();expect(cancels).toBe(0);
+  await cancel.click();await page.getByRole('button',{name:'Do it now'}).click();
+  await expect(page.getByText('Cancelling…',{exact:true})).toBeVisible();
+  await expect(cancel).toHaveCount(0);expect(cancels).toBe(1);
+  state='cancelled';await page.getByRole('button',{name:'Refresh',exact:true}).click();
+  await expect(page.getByText('Cancelled',{exact:true})).toBeVisible();
   await expect(page.getByRole('button',{name:'Retry safely'})).toHaveCount(0);
 });
 
@@ -564,7 +699,9 @@ test('class feedback shows credit counts and keeps sources and failures in conte
 test('focused setup, upload, feedback and results stay usable across themes and RTL',async({page},info)=>{
   const state=await fixture(page);state.reviewed=true;
   for(const [route,ready] of [['setup','#guide-outline'],['upload','#ledger-upload'],['feedback','#learning-insights'],['results','#native-export-checks']]){
-    await page.goto(`/app/${route}.html?exam_id=e`);await expect(page.locator(ready)).toBeVisible();
+    await page.goto(`/app/${route}.html?exam_id=e`);
+    if(route==='setup')await page.getByRole('button',{name:'Continue with saved questions',exact:true}).click();
+    await expect(page.locator(ready)).toBeVisible();
     if(route==='setup')await expect(page.locator('[data-guide-question="q"]').first()).toBeVisible();
     if(route==='feedback')await expect(page.locator('.insight-question-stats dd').first()).toHaveText('1');
     if(route==='results')await expect(page.locator(ready)).toContainText('1 included');

@@ -15,6 +15,7 @@ async function fixture(page,{materials=14,failUpload=false,failGenerate=false,fa
     else if(p==='/submissions')body=[];
     else if(p==='/jobs')body={items:[]};
     else if(p.endsWith('/setup-readiness'))body={ready:false,message:'Add questions and approve the guide.',questions:[]};
+    else if(p.endsWith('/marking-guide/approve'))writes.push({kind:'approve',body:req.postDataJSON()});
     else if(p.endsWith('/marking-guide'))body={exam_id:'e',review_token:'a'.repeat(64),questions:[],errors:[],warnings:[],can_approve:false,pending_count:0,total_marks:0};
     else if(p.endsWith('/questions'))body=[];
     else if(p.endsWith('/instructor-preference-versions'))body=[];
@@ -33,26 +34,26 @@ test('one action selects all fourteen approved chapters without approving them',
   const writes=await fixture(page);await page.getByText('Reference requirements and page ranges',{exact:true}).click();await page.getByRole('button',{name:'Use all currently approved course materials'}).click();await expect(page.locator('[data-default-row]')).toHaveCount(14);await page.getByRole('button',{name:'Save assessment source draft',exact:true}).click();const body=writes.find(w=>w.kind==='scope').body;expect(body.bindings).toHaveLength(14);expect(body.bindings.every(b=>b.page_indices.length===1 && b.page_indices[0]===0)).toBeTruthy();expect(body.mode).toBe('required');
 });
 test('lecture proposals show exact quotes then add drafts without approval',async({page})=>{
-  const writes=await fixture(page);await page.locator('#quiz-from-lecture summary').click();await page.locator('#lecture-choices input').first().check();await page.locator('#lecture-topic').fill('Work done by a constant force');await page.getByRole('button',{name:'Draft questions from this lecture',exact:true}).click();await expect(page.locator('#teaching-proposals')).toContainText('Calculate work for 10 N');await page.locator('#teaching-proposals summary').click();await expect(page.locator('#teaching-proposals')).toContainText('Work is force times displacement.');await page.getByRole('button',{name:'Add selected questions to the marking guide'}).click();await expect(page.locator('#teaching-status')).toContainText('already added as drafts');expect(writes.find(w=>w.kind==='confirm').body.questions[0].source_draft_id).toBe('proposal');expect(writes.some(w=>w.kind==='approve')).toBeFalsy();
+  const writes=await fixture(page);await page.locator('#quiz-from-lecture summary').click();await page.locator('#lecture-choices input').first().check();await page.locator('#lecture-topic').fill('Work done by a constant force');await page.getByRole('button',{name:'Draft questions from this lecture',exact:true}).click();await expect(page.locator('#teaching-proposals')).toContainText('Calculate work for 10 N');await page.locator('[data-basis-editor] > summary').click();await expect(page.locator('#teaching-proposals')).toContainText('Work is force times displacement.');await page.getByRole('button',{name:'Confirm & prepare scoring rules'}).click();await expect(page.locator('#teaching-status')).toContainText('Questions, reference answers and marking guidance are saved.');expect(writes.find(w=>w.kind==='confirm').body.questions[0].source_draft_id).toBe('proposal');expect(writes.some(w=>w.kind==='approve')).toBeFalsy();
 });
 test('generation failure retains entries and saved-request check is explicit',async({page})=>{
   const writes=await fixture(page,{failGenerate:true});await page.locator('#quiz-from-lecture summary').click();await page.locator('#lecture-choices input').first().check();await page.locator('#lecture-topic').fill('Work and energy');await page.getByRole('button',{name:'Draft questions from this lecture',exact:true}).click();await expect(page.locator('#teaching-status')).toContainText('Synthetic provider unavailable');await expect(page.locator('#lecture-topic')).toHaveValue('Work and energy');await page.getByRole('button',{name:'Draft questions from this lecture',exact:true}).click();expect(writes.filter(w=>w.kind==='generate')).toHaveLength(1);
 });
 test('existing quiz import does not request new question generation',async({page})=>{
-  const writes=await fixture(page);await page.locator('#import-existing-quiz summary').click();await page.locator('#teaching-import-form [name="exam"]').setInputFiles({name:'ExistingQuiz.pdf',mimeType:'application/pdf',buffer:Buffer.from('synthetic')});await page.getByRole('button',{name:'Read existing quiz & key',exact:true}).click();await expect(page.locator('#teaching-proposals')).toContainText('Calculate work for 10 N');expect(writes.some(w=>w.kind==='generate')).toBeFalsy();expect(writes.some(w=>w.kind==='import')).toBeTruthy();
+  const writes=await fixture(page);await page.locator('#import-existing-quiz summary').click();await page.locator('#teaching-import-form [name="exam"]').setInputFiles({name:'ExistingQuiz.pdf',mimeType:'application/pdf',buffer:Buffer.from('synthetic')});await page.getByRole('button',{name:'Prepare my exam',exact:true}).click();await expect(page.locator('#teaching-proposals')).toContainText('Calculate work for 10 N');expect(writes.some(w=>w.kind==='generate')).toBeFalsy();expect(writes.some(w=>w.kind==='import')).toBeTruthy();
 });
 test('key-only import can save a worked answer for AI drafting without a manual guide',async({page})=>{
   const writes=await fixture(page,{questions:[{question_number:'1',question_text:'Explain the method.',max_score:2,
     answer_key:'A valid method.',marking_guide:''}]});
   await page.locator('#import-existing-quiz summary').click();
   await page.locator('#teaching-import-form [name="key"]').setInputFiles({name:'SyntheticKey.pdf',mimeType:'application/pdf',buffer:Buffer.from('synthetic')});
-  await page.getByRole('button',{name:'Read existing quiz & key',exact:true}).click();
-  await expect(page.locator('#teaching-proposals')).toContainText('Review your quiz');
+  await page.getByRole('button',{name:'Prepare my exam',exact:true}).click();
+  await expect(page.locator('#teaching-proposals')).toContainText('Review your extracted questions');
   const upload=writes.find(w=>w.kind==='import').body;
   expect(upload).toContain('name="answer_key"');
   expect(upload).not.toContain('name="exam_file"');
-  await page.getByRole('button',{name:'Add selected questions to the marking guide',exact:true}).click();
-  await expect(page.locator('#teaching-status')).toContainText('already added as drafts');
+  await page.getByRole('button',{name:'Confirm & prepare scoring rules',exact:true}).click();
+  await expect(page.locator('#teaching-status')).toContainText('Questions, reference answers and marking guidance are saved.');
   expect(writes.find(w=>w.kind==='confirm').body).toMatchObject({exact_scoring:true,
     questions:[{answer_key:'A valid method.',marking_guide:''}]});
 });
@@ -62,7 +63,7 @@ test('different imported wording stays visible for review without replacing the 
   await page.locator('#import-existing-quiz summary').click();await page.getByRole('button',{name:'Check saved quiz requests',exact:true}).click();await page.locator('[data-quiz-job]').first().click();
   await expect(page.locator('[name=question_text]')).toHaveValue(primary);
   await page.getByText('Other wording found in setup documents',{exact:true}).click();
-  await expect(page.locator('#teaching-proposals blockquote')).toHaveText(alternative);
+  await expect(page.locator('.wording-comparison > div').last().locator('p')).toHaveText(alternative);
   await expect(page.locator('[name=question_text]')).toHaveValue(primary);expect(writes.some(w=>w.kind==='confirm')).toBeFalsy();
 });
 test('missing import fields are explained and collapsed marking guides open on validation',async({page},info)=>{
@@ -70,9 +71,9 @@ test('missing import fields are explained and collapsed marking guides open on v
   const row=page.locator('[data-proposal="0"]');
   await expect(row).toBeVisible();
   await page.locator('#teaching-proposals').screenshot({path:`.impeccable/review/import-validation-before-${info.project.name}.png`,style:'.app-bar,.skip-link{visibility:hidden !important;}'});
-  await page.getByRole('button',{name:'Add selected questions to the marking guide',exact:true}).click();
+  await page.getByRole('button',{name:'Confirm & prepare scoring rules',exact:true}).click();
   await expect(page.locator('#teaching-proposal-feedback')).toContainText('Question 1');
-  await expect(row.locator('details')).toHaveAttribute('open','');
+  await expect(row.locator('[data-basis-editor]')).toHaveAttribute('open','');
   await expect(row.locator('[name="marking_guide"]')).toBeFocused();
   expect(writes.filter(w=>w.kind==='confirm')).toHaveLength(0);
   for(const theme of ['light','dark']){
@@ -81,23 +82,24 @@ test('missing import fields are explained and collapsed marking guides open on v
     await page.locator('#teaching-proposals').screenshot({path:`.impeccable/review/import-validation-${theme}-${info.project.name}.png`,style:'.app-bar,.skip-link{visibility:hidden !important;}'});
   }
   await row.locator('[name="marking_guide"]').fill('Credit a valid method.');
-  await page.getByRole('button',{name:'Add selected questions to the marking guide',exact:true}).click();
-  await expect(page.locator('#teaching-status')).toContainText('already added as drafts');
+  await page.getByRole('button',{name:'Confirm & prepare scoring rules',exact:true}).click();
+  await expect(page.locator('#teaching-status')).toContainText('Questions, reference answers and marking guidance are saved.');
   expect(writes.filter(w=>w.kind==='confirm')).toHaveLength(1);
 });
 test('instructor-selected MCQs allow blank guides, default missing marks to one and retain failed-save edits',async({page})=>{
   const writes=await fixture(page,{savedImport:true,failConfirmOnce:true,questions:[{question_number:'2',question_text:'Choose the SI unit of force. a) N b) J',max_score:null,answer_key:'a) N',marking_guide:''},{question_number:'3',question_text:'Excluded incomplete question.',max_score:null,answer_key:'',marking_guide:''}]});
   const row=page.locator('[data-proposal="0"]'),excluded=page.locator('[data-proposal="1"]');
+  await page.locator('.import-review-question').nth(1).locator(':scope > summary').click();
   await excluded.locator('[name="include"]').uncheck();
   await row.locator('[name="multiple_choice"]').check();
   await expect(row.locator('[name="max_score"]')).toHaveValue('1');
-  await page.getByRole('button',{name:'Add selected questions to the marking guide',exact:true}).click();
+  await page.getByRole('button',{name:'Confirm & prepare scoring rules',exact:true}).click();
   await expect(page.locator('#teaching-proposal-feedback')).toContainText('Synthetic correction required');
   await expect(row.locator('[name="multiple_choice"]')).toBeChecked();
   await expect(row.locator('[name="marking_guide"]')).toHaveValue('');
   await expect(excluded.locator('[name="max_score"]')).toBeDisabled();
-  await page.getByRole('button',{name:'Add selected questions to the marking guide',exact:true}).click();
-  await expect(page.locator('#teaching-status')).toContainText('already added as drafts');
+  await page.getByRole('button',{name:'Confirm & prepare scoring rules',exact:true}).click();
+  await expect(page.locator('#teaching-status')).toContainText('Questions, reference answers and marking guidance are saved.');
   const body=writes.filter(w=>w.kind==='confirm').at(-1).body;
   expect(body.questions).toHaveLength(1);expect(body.questions[0]).toMatchObject({multiple_choice:true,max_score:1,marking_guide:'',answer_key:'a) N'});
   expect(writes.some(w=>w.kind==='approve'||w.kind==='generate')).toBeFalsy();
@@ -107,30 +109,30 @@ test('MCQs require a reference answer and never replace an existing mark value',
   const row=page.locator('[data-proposal="0"]');
   await row.locator('[name="multiple_choice"]').check();
   await expect(row.locator('[name="max_score"]')).toHaveValue('2');
-  await page.getByRole('button',{name:'Add selected questions to the marking guide',exact:true}).click();
+  await page.getByRole('button',{name:'Confirm & prepare scoring rules',exact:true}).click();
   await expect(page.locator('#teaching-proposal-feedback')).toContainText('Reference solution');
   await expect(row.locator('[name="answer_key"]')).toBeFocused();
   expect(writes.filter(w=>w.kind==='confirm')).toHaveLength(0);
   await row.locator('[name="answer_key"]').fill('b');
   await row.locator('[name="max_score"]').fill('0');
-  await page.getByRole('button',{name:'Add selected questions to the marking guide',exact:true}).click();
+  await page.getByRole('button',{name:'Confirm & prepare scoring rules',exact:true}).click();
   await expect(page.locator('#teaching-proposal-feedback')).toContainText('Marks');
   await expect(row.locator('[name="max_score"]')).toBeFocused();
   expect(writes.filter(w=>w.kind==='confirm')).toHaveLength(0);
   await row.locator('[name="max_score"]').fill('2');
   await row.locator('[name="max_score"]').press('Enter');
-  await expect(page.locator('#teaching-status')).toContainText('already added as drafts');
+  await expect(page.locator('#teaching-status')).toContainText('Questions, reference answers and marking guidance are saved.');
 });
 test('confirmation locks proposals through preparation and sends one request',async({page})=>{
   const writes=await fixture(page,{savedImport:true});
   await page.evaluate(()=>{window.MisraLedgerEditors.saveEdits=()=>new Promise(resolve=>{window.finishSyntheticPrepare=()=>resolve(true);});});
-  await page.getByRole('button',{name:'Add selected questions to the marking guide',exact:true}).click();
-  await expect(page.getByRole('button',{name:'Add selected questions to the marking guide',exact:true})).toBeDisabled();
+  await page.getByRole('button',{name:'Confirm & prepare scoring rules',exact:true}).click();
+  await expect(page.getByRole('button',{name:'Confirm & prepare scoring rules',exact:true})).toBeDisabled();
   await expect(page.locator('[data-proposal="0"] [name="max_score"]')).toBeDisabled();
   await page.locator('#add-teaching-questions').dispatchEvent('submit');
   expect(writes.filter(w=>w.kind==='confirm')).toHaveLength(0);
   await page.evaluate(()=>window.finishSyntheticPrepare());
-  await expect(page.locator('#teaching-status')).toContainText('already added as drafts');
+  await expect(page.locator('#teaching-status')).toContainText('Questions, reference answers and marking guidance are saved.');
   expect(writes.filter(w=>w.kind==='confirm')).toHaveLength(1);
 });
 test('saved proposals survive reload and do not generate duplicate requests',async({page})=>{
@@ -155,7 +157,11 @@ test('generation success retains an unrelated existing-exam file selection',asyn
   await fixture(page);await page.locator('#import-existing-quiz summary').click();await page.locator('#teaching-import-form [name="exam"]').setInputFiles({name:'ExistingQuiz.pdf',mimeType:'application/pdf',buffer:Buffer.from('synthetic')});await page.locator('#quiz-from-lecture summary').click();await page.locator('#lecture-choices input').first().check();await page.locator('#lecture-topic').fill('Work');await page.getByRole('button',{name:'Draft questions from this lecture',exact:true}).click();await expect(page.locator('#teaching-proposals')).toContainText('Calculate work for 10 N');await page.locator('[data-exam="e2"]').click();await answerWorkspaceDialog(page,'cancel');await expect(page.locator('#exam-title')).toHaveText('Synthetic lecture quiz');expect(await page.locator('#teaching-import-form [name="exam"]').evaluate(el=>el.files[0].name)).toBe('ExistingQuiz.pdf');
 });
 test('adding proposals retains a newly edited generation request',async({page})=>{
-  await fixture(page);await page.locator('#quiz-from-lecture summary').click();await page.locator('#lecture-choices input').first().check();await page.locator('#lecture-topic').fill('Work');await page.getByRole('button',{name:'Draft questions from this lecture',exact:true}).click();await expect(page.locator('#teaching-proposals')).toContainText('Calculate work for 10 N');await page.locator('#lecture-topic').fill('A second unsaved lecture request');await page.getByRole('button',{name:'Add selected questions to the marking guide'}).click();await expect(page.locator('#teaching-status')).toContainText('already added as drafts');await page.locator('[data-exam="e2"]').click();await answerWorkspaceDialog(page,'cancel');await expect(page.locator('#exam-title')).toHaveText('Synthetic lecture quiz');await expect(page.locator('#lecture-topic')).toHaveValue('A second unsaved lecture request');
+  await fixture(page);await page.locator('#quiz-from-lecture summary').click();await page.locator('#lecture-choices input').first().check();await page.locator('#lecture-topic').fill('Work');await page.getByRole('button',{name:'Draft questions from this lecture',exact:true}).click();await expect(page.locator('#teaching-proposals')).toContainText('Calculate work for 10 N');await page.locator('#lecture-topic').fill('A second unsaved lecture request');await page.getByRole('button',{name:'Confirm & prepare scoring rules'}).click();
+  await expect(page.locator('#teaching-status')).toContainText('Your other edits are still open.');
+  await expect(page.getByRole('button',{name:'Open the marking guide',exact:true})).toBeVisible();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await page.locator('[data-exam="e2"]').click();await answerWorkspaceDialog(page,'cancel');await expect(page.locator('#exam-title')).toHaveText('Synthetic lecture quiz');await expect(page.locator('#lecture-topic')).toHaveValue('A second unsaved lecture request');
 });
 test('teaching and class feedback render in the inherited themes',async({page},info)=>{
   await fixture(page,{materials:2});await page.locator('#quiz-from-lecture summary').click();await expect(page.locator('#lecture-choices')).toContainText('Synthetic lecture 1');await page.evaluate(()=>window.scrollTo(0,0));await page.screenshot({path:`.impeccable/review/teaching-${info.project.name}.png`,fullPage:true,animations:'disabled'});await page.locator('#theme').click();await page.screenshot({path:`.impeccable/review/teaching-dark-${info.project.name}.png`,fullPage:true,animations:'disabled'});

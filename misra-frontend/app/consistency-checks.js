@@ -231,20 +231,13 @@
     });
   }
 
-  // ---------- wiring (capture responses; no behaviour change) ----------
+  // Observe reads on this page only. A persistent API wrapper can retain an
+  // already-disposed page and make the next page's requests return no data.
   function wire() {
-    const api = root.MisraAPI;
-    if (!api || api.__consistencyWired) return;
-    const wrap = (name, after) => {
-      const original = api[name];
-      if (typeof original !== 'function') return;
-      api[name] = async (...args) => { const value = await original.apply(api, args); try { after(value, args); } catch (_) { /* advisory only */ } return value; };
-    };
-    wrap('extractionReview', report => setTimeout(() => document.getElementById('mapping-host') && decorateExtraction(report), 0));
-    root.addEventListener('misra:extraction-rendered', () => { if (root.MisraConsistency.lastReport) decorateExtraction(root.MisraConsistency.lastReport); });
-    wrap('extractionReview', report => { root.MisraConsistency.lastReport = report; });
-    wrap('assessmentGuide', (value) => setTimeout(() => mountGuidePanel(value), 50));
-    api.__consistencyWired = true;
+    const scope = root.MisraWorkspace?.page;
+    if (!scope) return;
+    scope.listen(root, 'misra:extraction-rendered', event => decorateExtraction(event.detail));
+    scope.observeRead('assessmentGuide', value => scope.later(() => mountGuidePanel(value), 50));
   }
   function mountGuidePanel(value) {
     const outline = document.getElementById('guide-outline');

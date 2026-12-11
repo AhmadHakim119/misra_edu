@@ -11,6 +11,7 @@
   let exams = [], papers = [], jobs = [], examId = '', paperId = '', questionId = '', pageIndex = 0;
   let results = null, extraction = null, epoch = 0, paperEpoch = 0, locationEpoch = 0, timer = null,currentView='papers';
   let dirty = false, busy = false, reviewOnly = false, jobsUnavailable = false, selectedJobSignature = '', lastPaperMarkup = '';
+  let paperRequest=0, jobRequest=0, paperListState='loading', paperJobLookupPending=false;
   let zoom = 100, nextAction={kind:'setup'}, setupReady=null,identityDirty=false,identityBusy=false;
   const gradingModes = {adaptive:'Adaptive',image_text_required:'Image + text required',text_only:'Text only',image_text:'Image + text required',pilot:'Pilot comparison',dual_mode_review:'Dual-mode review',text_only_with_random_audit:'Text only with random image audits'};
   let inputQuestion='', inputRequest=0, savedInput=null, inputPolicy=null;
@@ -31,6 +32,11 @@
   async function canLeave(workflow=false) { if (busy || identityBusy || window.MisraLedgerWorkflows?.isBusy() || window.MisraLedgerExport?.isBusy()) { showError('Wait for the current operation to finish.'); return false; } if(identityDirty && !await MisraWorkspace.confirm('Discard unsaved paper-identity changes?')) return false;if(dirty && !await MisraWorkspace.confirm('Discard unsaved instructor-grade changes?')) return false;if(inputDirty() && !await MisraWorkspace.confirm('Discard the unsaved grading input?'))return false;if(await window.MisraPaperHighlights?.canLeave()===false)return false; return !workflow || await window.MisraLedgerWorkflows?.canLeave()!==false; }
   function showError(message) { $('error').hidden=false; $('error').textContent=message; }
   function clearError() { $('error').hidden=true; $('error').textContent=''; }
+  function uploadPendingInList() {
+    return window.MisraLedgerWorkflows?.hasAcceptedUpload() || jobs.some(job=>job.exam_id===examId
+      && ['ocr_submission','ocr_batch'].includes(job.job_type) && !['locate_answers','read_answer_area'].includes(job.operation)
+      && (active.has(job.status) || job.id===params.get('job_id')));
+  }
   function updateNextAction() {
     const running=jobs.find(j=>j.exam_id===examId && active.has(j.status));
     const review=papers.find(p=>paperState(p).kind==='warning' || paperState(p).kind==='failed');
@@ -41,11 +47,16 @@
     else if(review) {message='A paper needs evidence or grade review. Start with the flagged work.';label='Review next paper';nextAction={kind:'paper',id:review.id};}
     else if(grade) {message='An extracted paper is ready for grading.';label='Open ready paper';nextAction={kind:'paper',id:grade.id};}
     else if(papers.length && papers.every(p=>p.grading_summary?.complete)) {message='Recorded marks are available. Check export eligibility and roster identities.';label='Check export';nextAction={kind:'export'};}
+    else if(papers.length) {message='Open a saved paper to check its progress.';label='Open paper';nextAction={kind:'paper',id:papers[0].id};}
+    else if(uploadPendingInList()) {message='Upload accepted. The paper list is updating.';label='View progress';nextAction={kind:'activity'};}
     else {message=setupReady===null ? 'Check the assessment definitions before uploading papers.' : 'Your marking definitions are ready. Upload student papers next.';label=setupReady===null ? 'Check setup' : 'Upload papers';nextAction={kind:setupReady===null ? 'setup' : 'upload'};}
     $('next-action-copy').textContent=message;$('next-action').textContent=label;$('next-action').disabled=!examId;
   }
   function syncURL() {
     const query = new URLSearchParams(); if (examId) query.set('exam_id',examId); if (paperId) query.set('submission_id',paperId); if (questionId) query.set('question_id',questionId);
+    const manual=$('open-manual-marking');
+    manual.hidden=!examId;
+    manual.href=`grading.html?${new URLSearchParams({...Object.fromEntries(query),view:'manual'})}`;
     if(currentView!=='papers') query.set('view',currentView); const job=window.MisraLedgerWorkflows?.currentJobId();if(job) query.set('job_id',job);
     MisraWorkspace.replaceRoute(`${location.pathname}?${query}${location.hash}`);
   }
@@ -53,13 +64,16 @@
   function renderAssessments() {
     const query = $('assessment-search').value.trim().toLowerCase();
     const visible = exams.filter(e=>`${e.title} ${e.course_code || ''}`.toLowerCase().includes(query));
-    $('assessment-list').innerHTML = visible.length ? visible.map(e=>`<button type="button" class="assessment-entry" data-exam="${esc(e.id)}" aria-current="${e.id===examId}"><strong>${esc(e.title)}</strong><small>${esc(e.course_code || 'Course')} · ${number(e.submission_count ?? 0)} papers</small></button>`).join('') : '<div class="empty"><p>No assessments match. Create or manage assessments in Exams.</p></div>';
+    const activeEntry=$('assessment-list').contains(document.activeElement) ? document.activeElement.dataset.exam : null;
+    $('assessment-list').innerHTML = visible.length ? visible.map(e=>`<button type="button" class="assessment-entry" data-exam="${esc(e.id)}" aria-current="${e.id===examId}"><strong>${esc(e.title)}</strong><small>${esc(e.course_code || 'Course')} · ${number(e.submission_count ?? 0)} <span data-i18n>${e.submission_count===1 ? 'paper' : 'papers'}</span></small></button>`).join('') : '<div class="empty"><p>No assessments match. Create or manage assessments in Exams.</p></div>';
+    if(activeEntry) [...$('assessment-list').querySelectorAll('[data-exam]')].find(el=>el.dataset.exam===activeEntry)?.focus({preventScroll:true});
   }
   function paperState(p) {
     if (active.has(p.latest_ocr_job?.status)) return {label:'Processing…',kind:'processing'};
     if (active.has(p.latest_grading_job?.status)) return {label:'Processing…',kind:'processing'};
     if (p.latest_ocr_job?.status==='failed' || p.status==='error') return {label:'Extraction stopped',kind:'failed'};
     if (p.latest_grading_job?.status==='failed') return {label:'Grading couldn’t finish',kind:'failed'};
+    if (p.latest_grading_job?.manual_marking_count && !p.grading_summary?.complete) return {label:'Manual marking needed',kind:'warning'};
     if (p.grading_summary?.review_count > 0) return {label:'Needs review',kind:'warning'};
     if (p.grading_summary?.complete) return {label:'Grading complete',kind:''};
     if (p.readiness?.bulk_grading_allowed) return {label:'Ready to grade',kind:''};
@@ -73,11 +87,20 @@
     const visible = papers.filter(p=>`${p.extracted_student_name || ''} ${p.extracted_student_number || ''} ${p.id}`.toLowerCase().includes(query) && (!reviewOnly || paperState(p).kind==='warning' || paperState(p).kind==='failed'));
     $('papers-title').textContent = reviewOnly ? 'Papers needing attention' : 'Student papers';
     if (!visible.length) {
-      writePaperMarkup(`<div class="empty"><p>${papers.length ? 'No papers match this view. Clear the search or return to Papers.' : 'No student papers yet. Approve your sources and marking guide, then upload papers.'}</p></div>`); return;
+      const waiting=!papers.length && uploadPendingInList();
+      const unknownUpload=jobsUnavailable && Boolean(params.get('job_id'));
+      const message=papers.length ? 'No papers match this view. Clear the search or return to Papers.'
+        : waiting ? 'Upload accepted. The paper list is updating.'
+        : paperListState==='loading' || paperJobLookupPending ? 'Loading student papers…'
+        : unknownUpload ? 'Could not check upload progress.'
+        : paperListState==='unavailable' ? 'Could not load student papers.'
+        : 'No student papers yet. Approve your sources and marking guide, then upload papers.';
+      const refresh=waiting || (!papers.length && (unknownUpload || paperListState==='unavailable'));
+      writePaperMarkup(`<div class="empty"><p role="status" data-i18n>${message}</p>${refresh ? '<button type="button" data-refresh-papers>Refresh papers</button>' : ''}</div>`); return;
     }
     const markup=`<table class="paper-table"><thead><tr><th scope="col">Student</th><th scope="col">Status</th><th scope="col">Recorded grade</th><th scope="col">Next action</th></tr></thead><tbody>${visible.map(p=> {
       const state=paperState(p), summary=p.grading_summary;
-      const label=state.kind==='processing' ? 'View progress' : summary?.review_count ? 'Review grade' : summary?.complete ? 'View results' : summary?.graded_count ? 'Continue grading' : 'Check extraction';
+      const label=state.kind==='processing' ? 'View progress' : p.latest_grading_job?.manual_marking_count && !summary?.complete ? 'Open paper' : summary?.review_count ? 'Review grade' : summary?.complete ? 'View results' : summary?.graded_count ? 'Continue grading' : 'Check extraction';
       return `<tr class="${p.id===paperId ? 'selected' : ''}"><td><strong>${esc(p.extracted_student_name || 'Name missing')}</strong><small class="muted"><br>${esc(p.extracted_student_number || 'Student number missing')}</small></td><td><span class="status ${state.kind}" data-i18n>${esc(state.label)}</span><small class="muted"><br>${number(p.page_count)} pages${summary && !summary.complete && summary.graded_count ? ` · ${summary.graded_count}/${summary.expected_count} graded` : ''}</small></td><td class="score">${summary?.recorded_score != null ? `${number(summary.recorded_score)} / ${number(summary.max_score)}` : '—'}</td><td><button type="button" data-paper="${esc(p.id)}" class="${p.id===paperId ? 'primary' : ''}">${label}</button> <button type="button" data-remove-paper="${esc(p.id)}" aria-label="Remove this student paper">Remove paper</button></td></tr>`;
     }).join('')}</tbody></table>`;
     writePaperMarkup(markup);
@@ -95,16 +118,18 @@
     renderGradingRun();
   }
   async function loadJobs() {
-    const current=epoch;
-    try { const response=await MisraAPI.workspaceJobs(20); if(current!==epoch) return; if (!Array.isArray(response?.items)) throw new Error('Incomplete job response'); jobs=response.items; jobsUnavailable=false; }
-    catch (_) { if(current!==epoch) return;jobsUnavailable=true; }
+    const current=epoch, request=++jobRequest;
+    try { const response=await MisraAPI.workspaceJobs(20); if(current!==epoch || request!==jobRequest) return; if (!Array.isArray(response?.items)) throw new Error('Incomplete job response'); jobs=response.items; jobsUnavailable=false; }
+    catch (_) { if(current!==epoch || request!==jobRequest) return;jobsUnavailable=true; }
+    paperJobLookupPending=false;
     renderJobs();
+    if(!papers.length)renderPapers();
   }
   async function chooseExam(id, {initial=false}={}) {
     if (!initial && !await canLeave(true)) return;
     const exam=exams.find(e=>e.id===id); if (!exam) return;
     const current=++epoch; ++paperEpoch; ++locationEpoch; routeScope.cancelTimer(timer);
-    examId=id; paperId=questionId=''; papers=[];jobs=[];setupReady=null;results=extraction=null; dirty=identityDirty=false; pageIndex=0; lastPaperMarkup=selectedJobSignature=''; clearError(); renderAssessments();updateNextAction();
+    examId=id; paperId=questionId=''; papers=[];jobs=[];paperListState='loading';paperJobLookupPending=initial&&params.has('job_id');setupReady=null;results=extraction=null; dirty=identityDirty=false; pageIndex=0; lastPaperMarkup=selectedJobSignature=''; clearError(); renderAssessments();updateNextAction();
     $('exam-title').textContent=exam.title; $('exam-context').textContent=[exam.course_code,exam.course_title].filter(Boolean).join(' · ') || 'Assessment workspace';
     window.MisraLedgerExport?.loadExam(exam);
     window.MisraLedgerWorkflows?.loadExam(exam); setView('papers');
@@ -112,13 +137,11 @@
     $('paper-list').innerHTML='<div class="empty" role="status">Loading student papers…</div>';
     $('question-detail').innerHTML='<div class="empty"><p>Select a paper to inspect its evidence and decisions.</p></div>'; resetEvidence();
     try {
-      const value=await MisraAPI.submissions(id); if (current!==epoch) return;
-      if (!Array.isArray(value)) throw new Error('Paper list is incomplete. Reload the assessment.');
-      papers=value.filter(p=>p.exam_id===id); renderPapers();
+      await refreshPapers(); if (current!==epoch) return;
       const wanted=initial ? params.get('submission_id') : null;
       const selected=papers.find(p=>p.id===wanted);
       if (selected) await choosePaper(selected.id,{initial,unguarded:true}); else syncURL();
-    } catch (error) { if (current===epoch) { showError(error.message); $('paper-list').innerHTML='<div class="empty"><button type="button" data-reload-assessment>Reload assessment</button></div>'; } }
+    } catch (error) { if (current===epoch && paperListState!=='unavailable') showError(error.message); }
     if (current===epoch) { await loadJobs();if(current!==epoch) return;window.MisraLedgerWorkflows?.restoreJobs(jobs,initial ? params.get('job_id') : null);if(initial && ['setup','upload'].includes(params.get('view'))) window.MisraLedgerWorkflows?.show(params.get('view'));if(initial && ['export','activity'].includes(params.get('view'))) {setView(params.get('view'));if(currentView==='export') window.MisraLedgerExport?.show();}if(initial && params.get('view')==='insights'){setView('insights');window.MisraTeaching?.insights();} if(initial && window.MisraWorkspacePage==='setup' && params.get('tab')!=='sources')window.MisraAssessmentGuide?.show('start');syncURL();schedule(); }
   }
   function resetEvidence() {
@@ -191,7 +214,8 @@
     const reviewSummary=answer?.score!=null&&window.MisraReviewSummary?window.MisraReviewSummary.summarize(answer,pack?.rubric?.criteria):null;
     const flagged=reviewSummary?.priorityIds||new Set();
     const stage=(name,text,state)=>`<div data-state="${state}"><strong>${name}</strong><span>${text}</span></div>`;
-    const agentStatus=`<div class="agent-strip ai-stages" aria-label="AI assessment stages">${stage('Extraction agent',row.answer?'Answer recorded':'Answer needs checking',row.answer?'done':'warn')}${stage('Assessment agent',answer?.score!=null?'Grade proposed':'Awaiting grading',answer?.score!=null?'done':'idle')}${stage('Verification agent',verification?.status==='checked'?'AI check complete':verification?.status==='needs_review'?'Instructor check requested':'No AI verification recorded',verification?.status==='checked'?'done':verification?.status==='needs_review'?'warn':'idle')}</div>`;
+    const verificationLimited=verification?.reason==='ollama_capacity';
+    const agentStatus=`<div class="agent-strip ai-stages" aria-label="AI assessment stages">${stage('Extraction agent',row.answer?'Answer recorded':'Answer needs checking',row.answer?'done':'warn')}${stage('Assessment agent',answer?.score!=null?'Grade proposed':'Awaiting grading',answer?.score!=null?'done':'idle')}${stage('Verification agent',verification?.status==='checked'?'AI check complete':verification?.status==='needs_review'||verificationLimited?'Instructor check requested':'No AI verification recorded',verification?.status==='checked'?'done':verification?.status==='needs_review'||verificationLimited?'warn':'idle')}</div>`;
     // The AI rationale is often the criterion feedback concatenated; show it only when it adds something.
     const rationale=String(answer?.reasoning||answer?.feedback||'').trim();
     const echoed=criteria.filter(c=>c.feedback&&rationale.includes(String(c.feedback).slice(0,30))).length;
@@ -208,7 +232,7 @@
     </details>`:`<details class="evidence-more"><summary>Extracted answer</summary><pre dir="auto">${esc(evidenceText)}</pre></details>`;
     $('question-detail').innerHTML=`<div class="question-top"><h2>Question ${esc(row.question.question_number)}</h2><label class="visually-hidden" for="question-select">Question</label><select id="question-select">${extraction.questions.map(r=>`<option value="${esc(r.question.id)}" ${r.question.id===questionId ? 'selected' : ''}>Question ${esc(r.question.question_number)} · ${number(r.question.max_score)} marks</option>`).join('')}</select><a class="mobile-evidence-link" href="#evidence-title">See paper &amp; edit grade</a></div>
       <p class="question-copy" dir="auto">${esc(row.question.question_text)}</p>
-      ${agentStatus}${correctionNotice}${answer?.score!=null ? window.MisraReview?.render(answer)||'' : ''}
+      ${agentStatus}${correctionNotice}${verificationLimited?`<p class="notice" data-i18n>${esc(verification.summary)}</p>`:''}${answer?.score!=null ? window.MisraReview?.render(answer)||'' : ''}
       ${criteria.length ? `<table class="criteria-table"><thead><tr><th>Criterion</th><th>Mark</th><th>AI feedback</th></tr></thead><tbody>${criteria.map(c=>`<tr class="${flagged.has(c.criterion_id)?'criterion-flagged':''}"><td><strong>${esc(definitions.get(c.criterion_id)?.title || definitions.get(c.criterion_id)?.description || 'Recorded criterion')}</strong>${flagged.has(c.criterion_id)?' <span class="ai-flag" data-i18n>Check</span>':''}<small>${esc(definitions.get(c.criterion_id)?.description || '')}</small></td><td class="score">${number(human.get(c.criterion_id)?.points_earned ?? c.points_earned)} / ${number(c.max_points)}${human.has(c.criterion_id) ? '<small>Instructor mark</small>' : ''}</td><td class="criterion-feedback">${esc(c.feedback)}${c.uncertainties?.length ? `<p class="muted">${esc(c.uncertainties.join('; '))}</p>` : ''}</td></tr>`).join('')}</tbody></table>` : `<div class="question-more"><p>${answer ? 'This answer has not been graded yet.' : 'No extracted answer is mapped to this question.'}</p></div>`}
       ${row.mapping_flags?.length ? `<p class="notice">${esc(row.mapping_flags.map(f=>f.message).join(' '))} <a href="${nativeLink('submission',{id:paperId})}">Check this answer in Extraction</a></p>` : ''}
       ${extraction.grading_scope?.kind==='paper_only' ? '<p class="notice">Paper component only. External practical questions are excluded—not scored as zero.</p>' : ''}
@@ -353,27 +377,34 @@
     const panel=$('grading-run');
     const job=currentGradingJob();
     let markup='';
-    if(active.has(job?.status) || ['failed','stopped'].includes(job?.status)) {
+    if(active.has(job?.status) || ['failed','stopped','paused','cancelled'].includes(job?.status)) {
       const running=active.has(job.status);
       const canContinue = !running && job.operation!=='regrade_corrected_answer' &&
         extraction?.readiness?.bulk_grading_allowed && Array.isArray(results?.answers) &&
         extraction.questions.some(row=>score(results.answers.find(answer=>answer.question_id===row.question.id))==null);
       const title=job.status==='stopping' ? 'Stopping grading…' : job.status==='stopped' ? 'Grading stopped'
+        : job.status==='pausing' ? 'Pausing grading…' : job.status==='paused' ? 'Grading paused'
+        : job.status==='cancelling' ? 'Cancelling grading…' : job.status==='cancelled' ? 'Grading cancelled'
         : job.status==='queued' ? 'AI grading queued' : running ? 'AI grading in progress' : 'Grading couldn’t finish';
       const progress=running ? MisraJobStatus.progress(job) : '';
-      const useCurrent=canContinue ? `<button type="button" class="primary" data-grade data-continue-from="${esc(job.id)}" data-i18n disabled>Continue with current AI setup</button>` : '';
+      const continueLabel = job.status === 'cancelled' ? 'Start remaining grading with current AI setup' : 'Continue with current AI setup';
+      const useCurrent=canContinue ? `<button type="button" class="primary" data-grade data-continue-from="${esc(job.id)}" data-i18n disabled>${continueLabel}</button>` : '';
       const resume=job.status==='stopped'
         ? `<button type="button" ${useCurrent?'':'class="primary"'} data-retry="${esc(job.id)}" data-i18n>${useCurrent?'Resume grading with original setup':'Resume grading'}</button>` : '';
       const action=useCurrent+resume;
-      markup=`<header><h2 id="grading-run-title" data-i18n>${title}</h2><a href="activity.html" data-i18n>${running || action?'View activity':'Open Activity to retry'}</a></header><p role="status" data-i18n>${esc(MisraJobStatus.message(job))}</p>${progress}${MisraJobStatus.details(job,esc)}${action?`<div class="inline-actions">${action}</div>`:''}`;
+      const activityLabel = job.status === 'paused' ? 'Resume in Activity' : job.status === 'failed' && !action ? 'Open Activity to retry' : 'View activity';
+      markup=`<header><h2 id="grading-run-title" data-i18n>${title}</h2><a href="activity.html" data-i18n>${activityLabel}</a></header><p role="status" data-i18n>${esc(MisraJobStatus.message(job))}</p>${progress}${MisraJobStatus.details(job,esc)}${action?`<div class="inline-actions">${action}</div>`:''}`;
     } else if(job?.status==='completed') {
       const saved=results?.answers?.some(a=>score(a)!=null);
       const stale=selectedJobSignature!==paperResultSignature();
-      const title=job.incomplete_comparison_count ? 'Grading finished with incomplete comparisons' : 'AI grading finished';
-      const message=stale ? 'Refreshing saved grades…' : job.incomplete_comparison_count ? MisraJobStatus.message(job)
+      const ungraded=results?.answers?.find(a=>score(a)==null);
+      const manual=job.manual_marking_count && (ungraded || !results);
+      const title=manual ? 'Manual marking needed' : job.incomplete_comparison_count ? 'Grading finished with incomplete comparisons' : 'AI grading finished';
+      const message=stale ? 'Refreshing saved grades…' : manual || job.incomplete_comparison_count ? MisraJobStatus.message(job)
         : saved ? 'Saved grades are ready to review.' : 'No grade is available in the saved result. Check Activity before retrying.';
-      const reload=(stale || !saved) ? '<button type="button" data-reload-paper>Reload saved paper</button>' : '';
-      markup=`<header><h2 data-i18n>${title}</h2><a href="activity.html" data-i18n>View activity</a></header><p role="status" data-i18n>${esc(message)}</p>${MisraJobStatus.progress(job)}${reload}`;
+      const reload=(stale || (!saved && !manual)) ? '<button type="button" data-reload-paper>Reload saved paper</button>' : '';
+      const mark=manual ? `<a class="native-button" href="grading.html?${esc(new URLSearchParams({exam_id:examId,submission_id:paperId,view:'manual',...(ungraded?.question_id ? {question_id:ungraded.question_id} : {})}))}" data-i18n>Mark by question</a>` : '';
+      markup=`<header><h2 data-i18n>${title}</h2><a href="activity.html" data-i18n>View activity</a></header><p role="status" data-i18n>${esc(message)}</p>${MisraJobStatus.progress(job)}${reload}${mark}`;
     } else if(extraction && !results?.answers?.some(answer=>answer.score!=null)) {
       const ready=extraction.readiness?.bulk_grading_allowed;
       const message=ready ? 'The paper is ready for AI grading.' : (extraction.readiness?.blocking_reasons || []).join(' ') || 'Check extraction and approved assessment setup before grading.';
@@ -471,10 +502,21 @@
     finally { busy=false; [...form.elements].forEach(el=>el.disabled=false); }
   }
   async function refreshPapers() {
-    const current=epoch,id=examId;
-    const value=await MisraAPI.submissions(id);
-    if(current!==epoch) return;
-    if(Array.isArray(value)) { papers=value.filter(p=>p.exam_id===id); renderPapers(); }
+    const current=epoch,id=examId,request=++paperRequest;
+    if(!id)return;
+    try {
+      const value=await MisraAPI.submissions(id);
+      if(current!==epoch || request!==paperRequest) return;
+      if(!Array.isArray(value)) throw Error('Paper list is incomplete.');
+      papers=value.filter(p=>p.exam_id===id);
+      paperListState='available';
+      const exam=exams.find(exam=>exam.id===id);
+      if(exam && exam.submission_count!==papers.length) {exam.submission_count=papers.length;renderAssessments();}
+      renderPapers();
+    } catch(error) {
+      if(current!==epoch || request!==paperRequest) return;
+      paperListState='unavailable';renderPapers();throw error;
+    }
   }
   function paperResultSignature() {
     const paper=papers.find(p=>p.id===paperId), ocr=paper?.latest_ocr_job, grade=currentGradingJob();
@@ -484,20 +526,26 @@
   function resultRefreshBlocked() {
     return dirty || busy || identityDirty || identityBusy || inputDirty() || hasHighlightDraft();
   }
-  function schedule() {
+  function schedule(delay = null) {
     routeScope.cancelTimer(timer); if(!examId) return;
     const current=epoch;
     timer=routeScope.later(async()=>{
       if(current!==epoch) return;
-      try { await Promise.all([refreshPapers(),loadJobs()]); } catch(_) { jobsUnavailable=true; renderJobs(); }
+      await Promise.all([refreshPapers().catch(()=>{}),loadJobs()]);
       if(current!==epoch) return;
-      if(!resultRefreshBlocked() && paperId && paperResultSignature()!==selectedJobSignature) {
-        await choosePaper(paperId,{unguarded:true,background:true});
+      try {
+        if(!resultRefreshBlocked() && paperId && paperResultSignature()!==selectedJobSignature) {
+          await choosePaper(paperId,{unguarded:true,background:true});
+        }
+      } finally {
+        if(current===epoch) schedule();
       }
-      schedule();
-    },document.hidden ? 15000 : jobs.some(j=>active.has(j.status)) || active.has(currentGradingJob()?.status) ||
-      (paperId && paperResultSignature()!==selectedJobSignature) ? 3000 : 20000);
+    },delay ?? (document.hidden ? 15000 : jobs.some(j=>active.has(j.status)) || active.has(currentGradingJob()?.status) ||
+      (paperId && paperResultSignature()!==selectedJobSignature) ? 3000 : 20000));
   }
+  routeScope.listen(document,'visibilitychange',()=>{
+    if(!document.hidden && examId) schedule(0);
+  });
   async function jobAction(button,retry=false) {
     if(busy || dirty || identityBusy || identityDirty || inputDirty() || window.MisraLedgerWorkflows?.hasUnsaved() || window.MisraLedgerExport?.isBusy()) { showError('Save or finish the current operation before starting another.'); return; }
     busy=true; button.disabled=true; clearError();
@@ -529,7 +577,9 @@
     const remove=e.target.closest('[data-remove-paper]');
     if(remove){if(busy||!await canLeave())return;if(!await MisraWorkspace.confirm('Remove this student paper and its saved extraction, grades and history? This cannot be undone.',{title:'Remove student paper?',action:'Remove paper'}))return;
       remove.disabled=true;try{await MisraAPI.deleteSubmission(remove.dataset.removePaper);await chooseExam(examId);}catch(error){showError(error.message);remove.disabled=false;}return;}
-const b=e.target.closest('[data-paper]'); if(b) choosePaper(b.dataset.paper); else if(e.target.closest('[data-reload-assessment]')) chooseExam(examId);});
+    if(e.target.closest('[data-refresh-papers]')) {await Promise.all([refreshPapers().catch(()=>{}),loadJobs()]);return;}
+    const b=e.target.closest('[data-paper]'); if(b) choosePaper(b.dataset.paper);
+  });
   routeScope.listen(document,'click',e=>{
     if(e.target.closest('[data-reload-paper]')) choosePaper(paperId);
     if(e.target.closest('[data-reload-page]')) showPage(pageIndex);
@@ -551,10 +601,20 @@ const b=e.target.closest('[data-paper]'); if(b) choosePaper(b.dataset.paper); el
   $('toggle-assessments').addEventListener('click',()=>{const hidden=$('assessment-index').hidden=!$('assessment-index').hidden;$('toggle-assessments').setAttribute('aria-expanded',String(!hidden));document.querySelector('.ledger-layout').classList.toggle('index-hidden',hidden);});
   $('next-action').addEventListener('click',async()=>{if(nextAction.kind==='paper') {setView('papers');await choosePaper(nextAction.id);}else if(nextAction.kind==='export') {$('export-link').click();}else if(nextAction.kind==='activity') {$('activity-link').click();}else window.MisraLedgerWorkflows?.show(nextAction.kind);});
   routeScope.listen(window,'misra:assessment-readiness',event=>{if(event.detail.examId===examId) {setupReady=event.detail.ready;updateNextAction();}});
-  routeScope.listen(document,'click',async event=>{const button=event.target.closest('[data-open-saved-paper]');if(button) {await refreshPapers();if(!papers.some(p=>p.id===button.dataset.openSavedPaper)) {showError('The saved paper is not yet listed. Refresh activity; do not upload again.');return;}setView('papers');await choosePaper(button.dataset.openSavedPaper);}});
+  routeScope.listen(document,'click',async event=>{
+    const button=event.target.closest('[data-open-saved-paper]');if(!button)return;
+    const id=button.dataset.openSavedPaper;
+    if(button.hasAttribute('data-open-extracted-paper')) {
+      if(await canLeave(true))location.href=`extraction.html?${new URLSearchParams({exam_id:examId,submission_id:id})}`;
+      return;
+    }
+    await refreshPapers().catch(()=>{});
+    if(!papers.some(p=>p.id===id)) {showError('The saved paper is not yet listed. Refresh activity; do not upload again.');return;}
+    setView('papers');await choosePaper(id);
+  });
   routeScope.listen(window,'misra:ledger-task',event=>setView(event.detail.view));
   routeScope.listen(window,'misra:ledger-url-changed',syncURL);
-  routeScope.listen(window,'misra:ledger-jobs-changed',()=>{Promise.all([refreshPapers(),loadJobs()]).catch(()=>{jobsUnavailable=true;renderJobs();});});
+  routeScope.listen(window,'misra:ledger-jobs-changed',()=>{renderPapers();refreshPapers().catch(()=>{});loadJobs();});
   $('previous-page').addEventListener('click',()=>showPage(pageIndex-1,true)); $('next-page').addEventListener('click',()=>showPage(pageIndex+1,true)); $('page-select').addEventListener('change',event=>showPage(Number(event.target.value),true));
   $('zoom-in').addEventListener('click',()=>setZoom(zoom+25)); $('zoom-out').addEventListener('click',()=>setZoom(zoom-25)); $('fit-paper').addEventListener('click',()=>setZoom(100));
   $('expand-paper').addEventListener('click',()=>{ $('expanded-viewer-host').append($('paper-viewer')); $('expand-paper').hidden=true; $('expanded-paper').showModal(); });

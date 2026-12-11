@@ -9,7 +9,6 @@ from models import Batch, Course, CourseMaterial, Exam, ProcessingJob, Submissio
 from services.auth_dependencies import require_instructor
 from services.job_queue_service import ACTIVE_JOB_STATUSES, job_to_dict, retry_processing_job, stop_grading_job
 from services.audit_service import record_audit_event
-from services.job_recovery_service import recover_orphaned_jobs
 
 
 router = APIRouter(prefix="/api", tags=["jobs"])
@@ -87,14 +86,6 @@ def list_workspace_jobs(
     Active jobs remain visible regardless of age. Recently terminal jobs are
     included for 24 hours so completion or failure is not lost on navigation.
     """
-    # A user refresh is also a recovery action for stale jobs. Otherwise a
-    # restarted worker can leave an old pause/stop request looking active until
-    # the periodic orphan sweep reaches its much longer timeout.
-    recovery = recover_orphaned_jobs(
-        db, institution_id=user.institution_id, reconcile_control_requests=True
-    )
-    if not recovery.get("queue_available", True):
-        db.rollback()
     active_statuses = ACTIVE_JOB_STATUSES
     recent_cutoff = datetime.now() - timedelta(hours=24)
     jobs = db.query(ProcessingJob).filter(

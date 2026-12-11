@@ -95,8 +95,11 @@ def resolve_review(
         from models import ProcessingJob
         # Serialize with corrected-regrade acceptance. A pending proposal must not
         # race a new official decision against the older displayed AI run.
-        db.query(Submission).filter(Submission.id==answer.submission_id,
+        submission = db.query(Submission).filter(Submission.id==answer.submission_id,
             Submission.institution_id==user.institution_id).with_for_update().one()
+        from services.scan_intake_service import grading_ownership_blocker
+        if ownership_message := grading_ownership_blocker(db, submission):
+            raise HTTPException(409, ownership_message)
         db.refresh(answer,with_for_update=True)
         from services.review_state_service import review_token
         if request.expected_review_token != review_token(answer):

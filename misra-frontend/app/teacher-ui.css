@@ -150,7 +150,8 @@ body .teacher-helper.teacher-helper-ready{background:var(--surface);border-color
 .teacher-helper-ready .teacher-eyebrow{color:var(--accent)}
 .teacher-helper-ready .teacher-regeneration>summary{font-weight:600;cursor:pointer}
 .teacher-helper-ready #quick-helper-status:empty{display:none}
-.guide-question-summary{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;overflow-wrap:anywhere}
+.guide-question-summary{overflow-wrap:anywhere}
+.guide-question-summary:has(+ .guide-full-question){display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
 .guide-full-question{margin-block:8px 12px}.guide-full-question>summary{color:var(--accent);cursor:pointer;font-size:.9rem}
 .guide-full-question p{white-space:pre-wrap;overflow-wrap:anywhere}
 

@@ -145,8 +145,7 @@
 }
 
 .workspace-nav-ready .workspace-selection {
-  transition: transform 240ms cubic-bezier(.2, .75, .25, 1),
-    width 240ms cubic-bezier(.2, .75, .25, 1), height 240ms cubic-bezier(.2, .75, .25, 1);
+  transition: transform 180ms cubic-bezier(.22, 1, .36, 1);
 }
 
 .workspace-header .account button {

@@ -149,6 +149,8 @@ def run_location_job(job, db, progress):
     db.expire_all()
     if fingerprint(sources_for_page(db, submission, page_index)) != payload['source_fingerprint']:
         raise ValueError('Extracted text changed while locating answers. Start again.')
+    from services.grading_control import check_grading_active
+    check_grading_active(lock=True)
     job.payload = {**payload, 'locations': result}
     db.commit()
     progress(1, 1, 'Answer locations saved for review')
@@ -187,7 +189,7 @@ def previous_location_attempt(db, submission, page_index, sources, completed_onl
     return None, None
 
 
-def record_extraction_completion(job_id, submission, db):
+def record_extraction_completion(job_id, submission, db, *, template_crops=False):
     """Committed atomically with the extracted sources, so retry need not re-extract."""
     job = db.query(ProcessingJob).filter(ProcessingJob.id == job_id,
         ProcessingJob.institution_id == submission.institution_id).one()
@@ -195,12 +197,19 @@ def record_extraction_completion(job_id, submission, db):
         raise ValueError('Extraction job does not belong to this paper')
     payload = dict(job.payload or {})
     payload['extracted_submission_ids'] = sorted(set(payload.get('extracted_submission_ids', [])) | {submission.id})
+    if template_crops:
+        payload['template_crop_submission_ids'] = sorted(set(payload.get('template_crop_submission_ids', [])) | {submission.id})
     job.payload = payload
 
 
 def automatic_locations(job, db, progress):
     """One derived pass per extracted page, checkpointed independently of transcription."""
-    for submission_id in (job.payload or {}).get('extracted_submission_ids', []):
+    from services.grading_control import GradingStopped, check_grading_active
+    payload = job.payload or {}
+    template_crops = set(payload.get('template_crop_submission_ids', []))
+    for submission_id in payload.get('extracted_submission_ids', []):
+        if submission_id in template_crops:
+            continue  # The verified template already supplied original-page answer bounds.
         submission = db.query(Submission).filter(Submission.id == submission_id,
             Submission.institution_id == job.institution_id).one()
         for index in range(submission.page_count):
@@ -224,12 +233,15 @@ def automatic_locations(job, db, progress):
                 if fingerprint(sources_for_page(db, submission, index)) != current:
                     raise ValueError('Extracted text changed while locating answers')
                 record = {'status': 'completed', 'source_fingerprint': current, 'locations': locations}
+            except GradingStopped:
+                raise
             except Exception:
                 # Localization is optional display work. Never turn saved extraction
                 # into a failure or retry the entire OCR/model pipeline for a box.
                 record = {'status': 'failed', 'source_fingerprint': current, 'locations': {
                     source.id: {'status': 'unverified', 'method': 'vision_grid',
                                 'reason': 'automatic_location_unavailable'} for source in sources}}
+            check_grading_active(lock=True)
             payload = deepcopy(job.payload or {})
             payload.setdefault('automatic_locations', {}).setdefault(submission_id, {})[str(index)] = record
             job.payload = payload

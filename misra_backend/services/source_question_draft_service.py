@@ -121,9 +121,9 @@ Do not include question numbers or claim independent source/answer verification.
     prompt += "\nAPPROVED REFERENCE DATA:\n" + json.dumps(provider_sources, ensure_ascii=False)
     from services.account_settings_service import profile_prompt
     prompt += profile_prompt(profile)
-    from services.inference_profiles import FULL_LOCAL_PROFILE, active_profile
+    from services.inference_profiles import active_profile
     from services.inference_service import complete, configuration
-    if (active_profile() or {}).get('id') == FULL_LOCAL_PROFILE or configuration('setup')['provider'] == 'openrouter_free':
+    if active_profile() or configuration('setup')['provider'] == 'openrouter_free':
         completion = complete(prompt, task='setup')
     else:
         completion = complete_free(prompt)
@@ -158,6 +158,8 @@ Do not include question numbers or claim independent source/answer verification.
     # Re-check approved content after inference; no stale-source draft is saved.
     if snapshot_hash(source_package(db, exam, request, profile)) != seal:
         raise ValueError("Approved sources changed during generation. No questions were added.")
+    from services.grading_control import check_grading_active
+    check_grading_active(lock=True)
     payload.update(draft_questions=drafts, draft_snapshot_sha256=snapshot_hash(drafts),
                    warnings=["AI-generated questions, solutions and criteria require instructor review.", *proposals.warnings],
                    inference=completion.metadata)

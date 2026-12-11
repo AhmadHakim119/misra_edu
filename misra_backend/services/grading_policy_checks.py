@@ -73,9 +73,9 @@ def _number(location, sources):
         before = text[:index].rstrip()
         # A separated unary minus is still part of the written number. For an
         # arithmetic subexpression after an operator, quote the full expression.
-        if ((index == 0 or text[index - 1] not in '0123456789.eE−-')
+        if ((index == 0 or (not text[index - 1].isdecimal() and text[index - 1] not in '.٫٬eE−-'))
                 and not before.endswith(('-', '−'))
-                and (end == len(text) or text[end] not in '0123456789.eE')):
+                and (end == len(text) or (not text[end].isdecimal() and text[end] not in '.٫٬eE'))):
             result = evaluate_numeric_expression(quote)
             return result.get('value') if result['status'] == 'computed' else None
         start = index + 1
@@ -125,7 +125,7 @@ def policy_arithmetic_audit(package, candidate):
                 flag(cid, 'numeric_trace_missing', 'A numerical policy decision lacks a located comparison. Check the written value and its local calculation; no marks were changed.')
             continue
         trace = NumericPolicyCheck.model_validate(raw).model_dump()
-        if not re.fullmatch(r'\s*[+−-]?\s*(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d{1,3})?\s*', trace['student']['quote']):
+        if not re.fullmatch(r'\s*[+−-]?\s*(?:\d+(?:[.٫]\d*)?|[.٫]\d+)(?:[eE][+-]?\d{1,3})?\s*', trace['student']['quote']):
             flag(cid, 'numeric_trace_unverified', 'The student result must be a located literal number, separately from its calculation.')
             continue
         if not tolerance_valid:

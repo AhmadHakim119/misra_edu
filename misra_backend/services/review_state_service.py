@@ -15,12 +15,24 @@ def review_token(answer):
     state['reviewed_at'] = answer.reviewed_at.replace(tzinfo=None).isoformat() if answer.reviewed_at else None
     state['run'] = {key: raw.get(key) for key in
                     ('grading_run_id', 'mode', 'applied_review_label_id', 'review_reopened', 'guide_review_required')}
+    if marks := (getattr(answer, 'review_reasons', None) or {}).get('manual_marks'):
+        state['manual_mark_id'] = marks[-1]['id']
     return hashlib.sha256(json.dumps(state, sort_keys=True, default=str).encode()).hexdigest()
 
 
 def pending_reopening(answer):
     raw = getattr(answer, 'grading_raw_response', None) or {}
     return raw.get('guide_review_required') or raw.get('review_reopened')
+
+
+def current_manual_mark(answer):
+    marks = (getattr(answer, 'review_reasons', None) or {}).get('manual_marks', []) if answer else []
+    last = marks[-1] if marks else None
+    if (last and answer.reviewed_at and answer.reviewed_by == last['reviewed_by']
+            and answer.reviewed_at.isoformat() == last['reviewed_at']
+            and not (answer.grading_raw_response or {}).get('applied_review_label_id')):
+        return last
+    return None
 
 
 def operational_run(db, answer):
@@ -35,6 +47,8 @@ def operational_run(db, answer):
 
 
 def latest_operational_label(db, answer):
+    if current_manual_mark(answer):
+        return None
     run = operational_run(db, answer)
     labels = db.query(ReviewLabel).filter(ReviewLabel.answer_id == answer.id,
         ReviewLabel.grading_run_id == (run.id if run else None)).order_by(ReviewLabel.created_at.desc(), ReviewLabel.id.desc()).all()

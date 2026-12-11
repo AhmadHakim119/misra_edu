@@ -13,7 +13,7 @@ from services import course_material_service as service
 from services import assessment_source_service as defaults
 from services.auth_dependencies import require_instructor
 from services.audit_service import record_audit_event
-from services.job_queue_service import dispatch_processing_job
+from services.job_queue_service import dispatch_processing_job, new_processing_job
 from services.rubric_version_service import get_effective_rubric
 from services.upload_security_service import UploadValidationError, remove_stored_uploads, store_validated_upload, upload_limits
 from services import material_library_service as library
@@ -131,7 +131,7 @@ async def store_pdf(db, user, course, file, title, material=None, *, attachment_
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
         version = service.new_version(db, material, user, media_type=item.media_type,
             document_sha256=digest, page_count=item.page_count, path=item.path)
-        job = ProcessingJob(institution_id=user.institution_id, requested_by=user.id, job_type="material_ingestion",
+        job = new_processing_job(institution_id=user.institution_id, requested_by=user.id, job_type="material_ingestion",
             status="queued", progress_total=item.page_count, progress_message="Waiting to read course reference", max_attempts=3,
             payload={"material_version_id":version.id, "material_id":material.id, "course_id":course.id,
                      **({'ocr_scans':True} if ocr_scans else {})})

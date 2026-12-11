@@ -1,5 +1,5 @@
 from pydantic import ValidationError
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from models import Answer, GradingRun, Question, RubricVersion
@@ -41,7 +41,8 @@ def grading_rubric(document):
 def require_guide_review(question, db, *, active_version_id=None, reason=None):
     """Invalidate current approval, never the mark, run or immutable human label."""
     for answer in db.query(Answer).filter(Answer.question_id == question.id,
-            Answer.institution_id == question.institution_id, Answer.score.is_not(None)).with_for_update().all():
+            Answer.institution_id == question.institution_id,
+            or_(Answer.score.is_not(None), Answer.teacher_override_score.is_not(None))).with_for_update().all():
         raw = dict(answer.grading_raw_response or {})
         raw['guide_review_required'] = {'active_version_id':active_version_id,
             'reason':reason or 'The marking guide was reopened or replaced after this proposal. Compare its saved snapshot before finalizing again.'}

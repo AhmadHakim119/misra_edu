@@ -6,6 +6,7 @@
   const $=id=>document.getElementById(id), esc=value=>MisraUI.escapeHTML(String(value??''));
   const t=value=>window.MisraLocale?.text(value)||value;
   let context=null, selected='', editing=false, draft=null, changed=false, drag=null;
+  let recoverySelection=null;
   let locating=false, locationTimer=null, locationEpoch=0, locationMessage='';
   const locationAttempts=new Map();
   let highlightsVisible=true;
@@ -53,15 +54,19 @@
       const kind=isDraft?'editing':original.confirmed?'adjusted':original.verified?'':'approximate';
       return `<span class="evidence-box ${kind}${selected===source.id?' active':''}" data-source-id="${esc(source.id)}" data-label="${esc(label(source))}" style="${boxStyle(box)}" aria-hidden="true"></span>`;
     }).join('');
+    if(recoverySelection&&draft){
+      $('evidence-boxes').insertAdjacentHTML('beforeend',`<span class="evidence-box editing" data-recovery-box style="${boxStyle(draft)}" aria-hidden="true"></span>`);
+    }
     $('location-note').innerHTML=`${matched} <span data-i18n>text-matched</span>, ${approximate} <span data-i18n>approximate OCR regions</span>${confirmed?`, ${confirmed} <span data-i18n>instructor-selected areas</span>`:''}${located?`, ${located} <span data-i18n>AI-located regions</span>`:''}${unsaved?`, ${unsaved} <span data-i18n>unsaved adjustment</span>`:''}. <span data-i18n>Full page retained. Highlights do not verify marks.</span>${unavailable?' <span data-i18n>Highlight unavailable for some extracted parts.</span>':''}`;
     const active=context.sources.find(source=>source.id===selected);
     if(active)$('location-note').innerHTML+=` <span data-i18n>Selected answer:</span> <span dir="auto" data-no-translate>${esc(label(active))}</span>`;
     const image=$('paper-viewport')?.querySelector('img');
-    $('evidence-boxes').hidden=!highlightsVisible||Boolean(context.imageFailed)||!image?.complete||!image.naturalWidth;
+    const drawing=editing||Boolean(recoverySelection);
+    $('evidence-boxes').hidden=(!highlightsVisible&&!recoverySelection)||Boolean(context.imageFailed)||!image?.complete||!image.naturalWidth;
     $('evidence-boxes').setAttribute('aria-busy','false');
-    $('evidence-boxes').classList.toggle('highlight-drawing',editing);
-    $('evidence-boxes').tabIndex=editing?0:-1;
-    if(editing){$('evidence-boxes').setAttribute('role','group');$('evidence-boxes').setAttribute('aria-label',t('Draw answer highlight. Arrow keys move; Shift and arrow keys resize.'));}
+    $('evidence-boxes').classList.toggle('highlight-drawing',drawing);
+    $('evidence-boxes').tabIndex=drawing?0:-1;
+    if(drawing){$('evidence-boxes').setAttribute('role','group');$('evidence-boxes').setAttribute('aria-label',t('Draw answer highlight. Arrow keys move; Shift and arrow keys resize.'));}
     else{$('evidence-boxes').removeAttribute('role');$('evidence-boxes').removeAttribute('aria-label');}
     const save=$('save-highlight');if(save)save.disabled=!areaPreview||!completeArea||!areaText.trim()||areaBusy;
     for(const id of ['area-text','complete-area','cancel-highlight','highlight-part'])if($(id))$(id).disabled=areaBusy;
@@ -79,8 +84,24 @@
     host.innerHTML=`${editing?'':viewing}<div class="inline-actions"><button type="button" id="adjust-highlight" ${editing?'hidden':''}>Select answer area</button>${!editing&&pending?'<button type="button" id="continue-area">Continue area review</button>':''}</div>${editing?`<div class="highlight-editor"><label for="highlight-part" ${context.sources.length===1?'hidden':''}>Extracted part</label><select id="highlight-part" ${context.sources.length===1?'hidden':''} ${areaBusy?'disabled':''}>${context.sources.map(source=>`<option value="${esc(source.id)}" ${source.id===selected?'selected':''}>${esc(label(source))}</option>`).join('')}</select><p data-i18n>Drag around the complete answer for this part.</p><div class="inline-actions"><button type="button" id="read-answer-area" ${areaBusy||areaPreview?'disabled':''}>Read selected area</button><button type="button" id="cancel-highlight">Cancel</button></div>${areaPreview?`<label for="area-text">Review extracted text<textarea id="area-text" dir="auto" maxlength="50000">${esc(areaText)}</textarea></label><label class="check-row"><input type="checkbox" id="complete-area" ${completeArea?'checked':''}> This area contains the complete answer for this part</label><button type="button" id="save-highlight" class="primary" disabled>Save corrected extraction</button>`:''}</div>`:''}<p id="highlight-status" role="status" data-i18n>${esc(displayMessage)}</p>`;
     draw();
   }
-  function start(id){++areaEpoch;routeScope.cancelTimer(areaTimer);areaJob=areaPreview=null;areaText='';completeArea=false;areaBusy=false;selected=id;const source=context.sources.find(s=>s.id===id);draft=copy(base(source).box||{x:.1,y:.4,width:.8,height:.2});changed=false;drag=null;editing=true;controls();}
-  async function canLeave(){if((changed||areaPreview)&&!await MisraWorkspace.confirm(t('Discard the unsaved highlight adjustment?')))return false;++areaEpoch;routeScope.cancelTimer(areaTimer);areaPreview=areaJob=null;areaBusy=false;editing=false;changed=false;draft=null;drag=null;controls();return true;}
+  function clearRecoveryBox(){
+    if(!recoverySelection)return;
+    const onChange=recoverySelection;
+    recoverySelection=null;draft=drag=null;
+    onChange(null,false);
+    draw();
+  }
+  async function drawRecoveryBox(onChange){
+    const value=context,image=$('paper-viewport')?.querySelector('img');
+    if(!value?.editable||!image?.complete||!image.naturalWidth||areaBusy||!await canLeave()||context!==value)return false;
+    recoverySelection=onChange;
+    draw();
+    reveal(true);
+    $('evidence-boxes').focus({preventScroll:true});
+    return true;
+  }
+  function start(id){clearRecoveryBox();++areaEpoch;routeScope.cancelTimer(areaTimer);areaJob=areaPreview=null;areaText='';completeArea=false;areaBusy=false;selected=id;const source=context.sources.find(s=>s.id===id);draft=copy(base(source).box||{x:.1,y:.4,width:.8,height:.2});changed=false;drag=null;editing=true;controls();}
+  async function canLeave(){if((changed||areaPreview)&&!await MisraWorkspace.confirm(t('Discard the unsaved highlight adjustment?')))return false;clearRecoveryBox();++areaEpoch;routeScope.cancelTimer(areaTimer);areaPreview=areaJob=null;areaBusy=false;editing=false;changed=false;draft=null;drag=null;controls();return true;}
   function mount(value){locationMessage='';context=value;selected=value.sources.some(source=>source.id===value.selectedSourceId)?value.selectedSourceId:value.sources[0]?.id||'';editing=changed=false;draft=drag=null;
     const image=$('paper-viewport')?.querySelector('img');
     value.imageFailed=!image||image.complete&&!image.naturalWidth;
@@ -89,7 +110,7 @@
       routeScope.listen(image,'error',()=>{if(context!==value)return;value.imageFailed=true;controls();},{once:true});
     }
     controls();if(value.revealSelected)reveal();if(!value.locationsFailed&&!value.imageFailed)locate();}
-  function clear(){++areaEpoch;routeScope.cancelTimer(areaTimer);areaPreview=areaJob=null;areaBusy=false;context?.onDirtyChange?.(false);++locationEpoch;routeScope.cancelTimer(locationTimer);locating=false;locationMessage='';context=null;editing=changed=false;draft=drag=null;const host=$('highlight-tools');if(host){host.replaceChildren();host.hidden=true;}const boxes=$('evidence-boxes');if(boxes){boxes.replaceChildren();boxes.hidden=true;boxes.classList.remove('highlight-drawing');}if($('location-note'))$('location-note').textContent='';}
+  function clear(){clearRecoveryBox();++areaEpoch;routeScope.cancelTimer(areaTimer);areaPreview=areaJob=null;areaBusy=false;context?.onDirtyChange?.(false);++locationEpoch;routeScope.cancelTimer(locationTimer);locating=false;locationMessage='';context=null;editing=changed=false;draft=drag=null;const host=$('highlight-tools');if(host){host.replaceChildren();host.hidden=true;}const boxes=$('evidence-boxes');if(boxes){boxes.replaceChildren();boxes.hidden=true;boxes.classList.remove('highlight-drawing');}if($('location-note'))$('location-note').textContent='';}
   function status(message){$('highlight-status').textContent=t(message);}
   const samePage=value=>context&&context.paperId===value.paperId&&context.pageIndex===value.pageIndex;
   async function watchLocation(job,value,token){
@@ -182,27 +203,27 @@
   $('highlight-tools').addEventListener('change',async event=>{if(event.target.id!=='highlight-part')return;const id=event.target.value;if(changed&&!await MisraWorkspace.confirm(t('Discard the unsaved highlight adjustment?'))){event.target.value=selected;return;}start(id);});
   const point=event=>{const rect=$('evidence-boxes').getBoundingClientRect();return {x:Math.max(0,Math.min(1,(event.clientX-rect.left)/rect.width)),y:Math.max(0,Math.min(1,(event.clientY-rect.top)/rect.height))};};
   $('paper-viewport').addEventListener('pointerdown',event=>{
-    if(!editing||areaBusy||event.button!==0||event.target!==$('evidence-boxes')||!event.target.getBoundingClientRect().height)return;
+    if((!editing&&!recoverySelection)||areaBusy||event.button!==0||event.target!==$('evidence-boxes')||!event.target.getBoundingClientRect().height)return;
     event.preventDefault();if(areaPreview){areaPreview=null;areaText='';completeArea=false;controls('Area changed. Read selected area again.');}drag={...point(event),pointer:event.pointerId,prior:copy(draft),priorChanged:changed};event.target.setPointerCapture(event.pointerId);
   });
   $('paper-viewport').addEventListener('pointermove',event=>{
     if(!drag||event.pointerId!==drag.pointer)return;const end=point(event);
-    draft={x:Math.min(end.x,drag.x),y:Math.min(end.y,drag.y),width:Math.abs(end.x-drag.x),height:Math.abs(end.y-drag.y)};changed=true;draw();
+    draft={x:Math.min(end.x,drag.x),y:Math.min(end.y,drag.y),width:Math.abs(end.x-drag.x),height:Math.abs(end.y-drag.y)};if(editing)changed=true;draw();
   });
-  function finish(event){if(!drag||event.pointerId!==drag.pointer)return;const rect=$('evidence-boxes').getBoundingClientRect();if(event.type==='pointercancel'||!draft||draft.width*rect.width<5||draft.height*rect.height<5){draft=drag.prior;changed=drag.priorChanged;}drag=null;draw();}
+  function finish(event){if(!drag||event.pointerId!==drag.pointer)return;const rect=$('evidence-boxes').getBoundingClientRect();if(event.type==='pointercancel'||!draft||draft.width*rect.width<5||draft.height*rect.height<5){draft=drag.prior;changed=drag.priorChanged;}drag=null;draw();recoverySelection?.(MisraEvidence.validBox(draft));}
   $('paper-viewport').addEventListener('pointerup',finish);$('paper-viewport').addEventListener('pointercancel',finish);
   $('paper-viewport').addEventListener('keydown',event=>{
-    if(!editing||areaBusy||event.target!==$('evidence-boxes'))return;
-    if(event.key==='Escape'){event.preventDefault();event.stopPropagation();$('cancel-highlight').click();return;}
+    if((!editing&&!recoverySelection)||areaBusy||event.target!==$('evidence-boxes'))return;
+    if(event.key==='Escape'){event.preventDefault();event.stopPropagation();if(recoverySelection){clearRecoveryBox();$('draw-recovery-box')?.focus();}else $('cancel-highlight').click();return;}
     if(!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(event.key))return;
-    event.preventDefault();if(areaPreview){areaPreview=null;areaText='';completeArea=false;controls('Area changed. Read selected area again.');}const box=copy(draft),horizontal=['ArrowLeft','ArrowRight'].includes(event.key),delta=['ArrowRight','ArrowDown'].includes(event.key)?0.01:-0.01;
+    event.preventDefault();if(areaPreview){areaPreview=null;areaText='';completeArea=false;controls('Area changed. Read selected area again.');}const box=copy(draft)||{x:.25,y:.4,width:.5,height:.2},horizontal=['ArrowLeft','ArrowRight'].includes(event.key),delta=['ArrowRight','ArrowDown'].includes(event.key)?0.01:-0.01;
     if(event.shiftKey){const field=horizontal?'width':'height',start=horizontal?box.x:box.y;box[field]=Math.max(.01,Math.min(1-start,box[field]+delta));}
     else {const field=horizontal?'x':'y',size=horizontal?box.width:box.height;box[field]=Math.max(0,Math.min(1-size,box[field]+delta));}
-    draft=box;changed=true;draw();
+    draft=box;if(editing)changed=true;draw();recoverySelection?.(MisraEvidence.validBox(draft));
   });
-  function focusSource(id){if(!context?.sources.some(source=>source.id===id)||editing)return false;selected=id;highlightsVisible=true;context.revealSelected=true;controls('');reveal();return true;}
+  function focusSource(id){if(!context?.sources.some(source=>source.id===id)||editing||recoverySelection)return false;selected=id;highlightsVisible=true;context.revealSelected=true;controls('');reveal();return true;}
   function revealSource(id=selected){if(!context||id!==selected)return;highlightsVisible=true;draw();reveal(true);}
   routeScope.guard(()=>areaBusy,()=>changed||Boolean(areaPreview));
-  window.MisraPaperHighlights={mount,clear,canLeave,focusSource,revealSource,hasUnsaved:()=>changed||Boolean(areaPreview),selectSource:async id=>{if(context?.editable&&context.sources.some(source=>source.id===id)&&await canLeave()){highlightsVisible=true;start(id);reveal(true);$('evidence-boxes').focus({preventScroll:true});}}};
+  window.MisraPaperHighlights={mount,clear,canLeave,focusSource,revealSource,drawRecoveryBox,clearRecoveryBox,hasUnsaved:()=>changed||Boolean(areaPreview),selectSource:async id=>{if(context?.editable&&context.sources.some(source=>source.id===id)&&await canLeave()){highlightsVisible=true;start(id);reveal(true);$('evidence-boxes').focus({preventScroll:true});}}};
   routeScope.listen(window,'misra:language',draw);
 })();

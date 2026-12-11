@@ -11,7 +11,7 @@ test('fully local setup shows distinct text and image routes and persists the se
   await page.getByRole('button',{name:'Save AI setup'}).click();
   await choice(page,localProfile).check();
   const roles=page.locator('#native-ai-agents');
-  await expect(roles.getByText('qwen3-vl:4b-instruct',{exact:true})).toHaveCount(2);
+  await expect(roles.getByText('qwen3-vl:2b-instruct',{exact:true})).toHaveCount(2);
   await expect(roles.getByText('qwen3:4b-instruct',{exact:true})).toHaveCount(3);
   await expect(roles.getByText('Google Gemini')).toHaveCount(0);
   await page.getByRole('button',{name:'Save AI setup'}).click();
@@ -46,7 +46,7 @@ test('fully local is the default and the explicit readiness check never starts i
   await expect(page.locator('#save-inference-profile')).toBeDisabled();
   await expect(page.locator('#native-ai-agents')).toBeVisible();
   await expect(page.locator('#native-ai-agents')).toContainText('Guide drafting');
-  await expect(page.locator('#native-ai-agents')).toContainText('qwen3-vl:4b-instruct');
+  await expect(page.locator('#native-ai-agents')).toContainText('qwen3-vl:2b-instruct');
   await expect(page.locator('#native-ai-agents')).toContainText('qwen3:4b-instruct');
   await expect(page.locator('#ai-settings')).toContainText('Every grading proposal goes to instructor review');
   await page.locator('#check-local-model').click();
@@ -82,7 +82,7 @@ test('a saved hybrid setup resolves to fully local for new requests', async ({pa
   await page.addInitScript(()=>localStorage.setItem('misra.inference-profile.v1','local_qwen_vision_gemini_v1'));
   const state = await fixture(page);
   await expect(choice(page, localProfile)).toBeChecked();
-  await expect(page.locator('#native-ai-agents')).toContainText('qwen3-vl:4b-instruct');
+  await expect(page.locator('#native-ai-agents')).toContainText('qwen3-vl:2b-instruct');
   await page.locator('#check-local-model').click();
   await expect(page.locator('#local-model-status')).toContainText('Start Ollama');
   expect(state.requests.at(-1)).toMatchObject({profile: localProfile, checkedProfile: localProfile});

@@ -10,6 +10,7 @@ from services.answer_key_service import (
     SETUP_DIR, AnswerKeyConflictError, approve_key, public_snapshot, public_version, resolve_answer_key, save_draft,
 )
 from services.audit_service import record_audit_event
+from services.job_queue_service import new_processing_job
 from services.rubric_version_service import get_effective_rubric
 from services.upload_security_service import UploadValidationError, remove_stored_uploads, store_validated_batch
 
@@ -105,7 +106,7 @@ async def upload_document(question_id: str, file: UploadFile = File(...), db: Se
         stored = await store_validated_batch([file], SETUP_DIR)
         document = stored[0]
         # This job records completed validation/ingestion only, NOT OCR extraction.
-        job = ProcessingJob(institution_id=user.institution_id, requested_by=user.id,
+        job = new_processing_job(institution_id=user.institution_id, requested_by=user.id,
             job_type='exam_setup', status='completed', progress_current=1, progress_total=1,
             completed_at=datetime.now(timezone.utc).replace(tzinfo=None),
             progress_message='Reference document stored; no extraction requested',

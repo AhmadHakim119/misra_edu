@@ -2,9 +2,10 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 import os
+import logging
 from typing import Callable
 
-from sqlalchemy import or_
+from sqlalchemy import func, select
 from rq.exceptions import NoSuchJobError
 from rq.job import Job
 from sqlalchemy.orm import Session
@@ -13,6 +14,9 @@ from models import ProcessingJob
 from services.audit_service import record_audit_event, safe_error_message
 from services.job_queue_service import (
     ACTIVE_JOB_STATUSES,
+    JOB_LEASE_SECONDS,
+    activity_control_key,
+    activity_status,
     dispatch_processing_job,
     finish_stopped_job,
     lock_grading_paper,
@@ -22,13 +26,14 @@ from services.job_queue_service import (
 
 
 ACTIVE_RQ_STATUSES = {"queued", "started", "deferred", "scheduled"}
+logger = logging.getLogger(__name__)
 
 
 def orphan_after_seconds() -> int:
     try:
-        return max(60, int(os.getenv("JOB_ORPHAN_AFTER_SECONDS", "1800")))
+        return max(60, int(os.getenv("JOB_ORPHAN_AFTER_SECONDS", str(JOB_LEASE_SECONDS))))
     except ValueError:
-        return 1800
+        return JOB_LEASE_SECONDS
 
 
 def _naive_utc(value: datetime | None) -> datetime | None:
@@ -54,6 +59,18 @@ def inspect_rq_job(job: ProcessingJob, connection) -> dict:
     }
 
 
+def _candidate_pages(query):
+    """Page by stable job ID so healthy entries cannot hide later orphans."""
+    after = None
+    while True:
+        page_query = query if after is None else query.filter(ProcessingJob.id > after)
+        page = page_query.order_by(ProcessingJob.id).limit(100).all()
+        if not page:
+            return
+        after = page[-1].id
+        yield from page
+
+
 def recover_orphaned_jobs(
     db: Session,
     *,
@@ -61,12 +78,12 @@ def recover_orphaned_jobs(
     stale_after_seconds: int | None = None,
     now: datetime | None = None,
     inspector: Callable[[ProcessingJob, object], dict] | None = None,
-    reconcile_control_requests: bool = False,
 ) -> dict:
     """Reconcile stale MariaDB job rows with Redis and safely requeue orphans."""
-    current_time = now or datetime.now()
+    current_time = now or db.scalar(select(func.now()))
     stale_seconds = stale_after_seconds or orphan_after_seconds()
     cutoff = current_time - timedelta(seconds=stale_seconds)
+    rq_cutoff = (current_time if now else datetime.now(timezone.utc).replace(tzinfo=None)) - timedelta(seconds=stale_seconds)
     summary = {
         "queue_available": True,
         "checked": 0,
@@ -75,6 +92,8 @@ def recover_orphaned_jobs(
         "reconciled_completed": 0,
         "failed_at_limit": 0,
         "dispatch_failed": 0,
+        "controls_settled": 0,
+        "manual_review": 0,
         "job_ids": [],
     }
 
@@ -88,20 +107,11 @@ def recover_orphaned_jobs(
         return summary
 
     inspect = inspector or inspect_rq_job
-    query = db.query(ProcessingJob).filter(ProcessingJob.status.in_(ACTIVE_JOB_STATUSES))
-    if reconcile_control_requests:
-        query = query.filter(or_(
-            ProcessingJob.updated_at < cutoff,
-            ProcessingJob.payload["activity_control"].as_string().in_(("pause", "cancel")),
-            ProcessingJob.payload["grading_stop_requested"].as_boolean().is_(True),
-        ))
-    else:
-        query = query.filter(ProcessingJob.updated_at < cutoff)
+    last_update = func.coalesce(ProcessingJob.updated_at, ProcessingJob.created_at)
+    query = db.query(ProcessingJob).filter(ProcessingJob.status.in_(ACTIVE_JOB_STATUSES), last_update < cutoff)
     if institution_id:
         query = query.filter(ProcessingJob.institution_id == institution_id)
-    candidates = query.order_by(ProcessingJob.updated_at.asc()).limit(250).all()
-
-    for candidate in candidates:
+    for candidate in _candidate_pages(query):
         summary["checked"] += 1
         try:
             snapshot = inspect(candidate, connection)
@@ -111,69 +121,59 @@ def recover_orphaned_jobs(
             break
         rq_status = str(snapshot.get("status") or "missing").lower()
         heartbeat = _naive_utc(snapshot.get("last_heartbeat"))
-        heartbeat_is_recent = bool(heartbeat and heartbeat >= cutoff)
-        has_control_request = stop_requested(candidate)
+        heartbeat_is_recent = bool(heartbeat and heartbeat >= rq_cutoff)
+        dispatch_id = candidate.rq_job_id
 
-        if rq_status in ACTIVE_RQ_STATUSES and (
-            rq_status != "started" or heartbeat_is_recent
-        ):
+        if ((rq_status == 'started' and heartbeat_is_recent) or
+                (candidate.status != 'processing' and rq_status in ACTIVE_RQ_STATUSES - {'started'})):
             summary["healthy"] += 1
             continue
-        # For a deliberate pause/stop, an RQ job that is queued or no longer
-        # present cannot reach the checkpoint. Settle the request immediately
-        # rather than waiting for the general orphan timeout.
-        if has_control_request and rq_status in {"missing", "finished", "failed", "stopped", "canceled", "cancelled"}:
-            lock_grading_paper(db, candidate.job_type, candidate.submission_id, candidate.institution_id)
-            job = (
-                db.query(ProcessingJob)
-                .filter(ProcessingJob.id == candidate.id, ProcessingJob.status.in_(ACTIVE_JOB_STATUSES))
-                .populate_existing().with_for_update().first()
-            )
-            if job and stop_requested(job):
-                finish_stopped_job(job, db)
-                db.commit()
-                summary["failed_at_limit"] += 1
-                summary["job_ids"].append(job.id)
-            continue
-
         lock_grading_paper(db, candidate.job_type, candidate.submission_id, candidate.institution_id)
         job = (
             db.query(ProcessingJob)
             .filter(
                 ProcessingJob.id == candidate.id,
                 ProcessingJob.status.in_(ACTIVE_JOB_STATUSES),
-                ProcessingJob.updated_at < cutoff,
+                last_update < cutoff,
+                ProcessingJob.rq_job_id == dispatch_id,
             )
             .populate_existing().with_for_update()
             .first()
         )
         if not job:
+            db.rollback()
             continue
+        old_status = activity_status(job)
         if stop_requested(job):
             finish_stopped_job(job, db)
+            job.rq_job_id = None
             db.commit()
+            try:
+                connection.delete(activity_control_key(job.id))
+            except Exception:
+                logger.warning('Could not clear the obsolete control key for job %s.', job.id)
+            summary['controls_settled'] += 1
+            summary['job_ids'].append(job.id)
+            logger.warning('Recovered job %s: %s -> %s', job.id, old_status, activity_status(job))
             continue
 
         # A canceled or superseded worker can exit normally without saving marks.
         # Only the grading worker can attest that its results were committed.
-        if rq_status == "finished" and job.job_type != 'grade_submission':
-            job.status = "completed"
-            job.progress_current = job.progress_total
-            job.progress_message = "Recovered completed queue result"
-            job.error_message = None
+        payload = job.payload or {}
+        replay_safe = (not job.attempt_count or
+                       (job.job_type == 'grade_submission' and not payload.get('operation')))
+        if not replay_safe or not payload.get('_inference_profile'):
+            job.status = 'failed'
+            job.rq_job_id = None
+            job.progress_message = 'Interrupted; saved work needs review'
+            job.error_message = ('Worker ownership expired. Open the saved work before continuing.'
+                                 if payload.get('_inference_profile') else
+                                 'No saved AI setup. Select a setup and explicitly continue from the paper.')
             job.completed_at = current_time
-            record_audit_event(
-                db,
-                institution_id=job.institution_id,
-                actor_id=None,
-                action="job_completion_reconciled",
-                entity_type="processing_job",
-                entity_id=job.id,
-                details={"job_type": job.job_type},
-            )
             db.commit()
-            summary["reconciled_completed"] += 1
-            summary["job_ids"].append(job.id)
+            summary['manual_review'] += 1
+            summary['job_ids'].append(job.id)
+            logger.warning('Recovered job %s: %s -> %s', job.id, old_status, job.status)
             continue
 
         if int(job.attempt_count or 0) >= int(job.max_attempts or 1):
@@ -194,9 +194,11 @@ def recover_orphaned_jobs(
             db.commit()
             summary["failed_at_limit"] += 1
             summary["job_ids"].append(job.id)
+            logger.warning('Recovered job %s: %s -> %s', job.id, old_status, job.status)
             continue
 
         job.status = "retrying"
+        job.rq_job_id = None
         job.progress_message = "Recovered abandoned work; retry queued"
         job.error_message = None
         job.completed_at = None
@@ -219,5 +221,6 @@ def recover_orphaned_jobs(
         else:
             summary["dispatch_failed"] += 1
         summary["job_ids"].append(job.id)
+        logger.warning('Recovered job %s: %s -> %s', job.id, old_status, dispatched.status)
 
     return summary

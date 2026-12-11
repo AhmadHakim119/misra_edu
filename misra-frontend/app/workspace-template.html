@@ -102,18 +102,46 @@
         <div class="setup-gate"><p id="ledger-readiness" role="status">Checking assessment setup…</p><button id="refresh-upload-checks" type="button">Refresh checks</button></div>
         <form id="ledger-upload-form">
           <fieldset class="upload-modes"><legend>How are the papers organized?</legend><button type="button" data-ledger-upload-mode="single" aria-pressed="true">One paper</button><button type="button" data-ledger-upload-mode="batch" aria-pressed="false">Batch</button></fieldset>
-          <label id="upload-drop" class="upload-drop" for="ledger-files"><strong>Choose student papers</strong><span id="upload-hint">Choose files or drop them here.</span><input id="ledger-files" type="file" accept=".pdf,.png,.jpg,.jpeg,.webp" aria-describedby="upload-hint"></label>
+          <div id="upload-drop" class="upload-drop" aria-describedby="upload-hint">
+            <div><strong id="upload-drop-title" data-i18n>Drop student papers anywhere on this page</strong><p id="upload-hint" role="status" data-i18n>PDF, PNG, JPEG or WebP.</p></div>
+            <button id="choose-upload-files" type="button" aria-describedby="upload-hint">Choose files</button>
+            <input id="ledger-files" type="file" accept=".pdf,.png,.jpg,.jpeg,.webp" hidden aria-label="Choose files">
+          </div>
           <ul id="upload-selection" class="upload-selection"></ul><button type="button" id="clear-upload" hidden>Clear selection</button>
           <div id="split-field" class="field" hidden><label for="ledger-split">Pages per student (optional)</label><input type="number" id="ledger-split" min="1" step="1"><p class="muted">Only for one combined PDF. Leave blank when each file is one student.</p></div>
+          <div id="upload-accepted" class="upload-accepted" aria-live="polite"></div>
           <p id="upload-error" role="alert" class="form-error" hidden></p>
           <button class="primary" id="ledger-upload-submit" type="submit" disabled>Upload paper &amp; start OCR</button>
         </form>
-        <div id="upload-accepted" class="upload-accepted" aria-live="polite"></div><button type="button" id="upload-another" hidden>Upload another selection</button>
+        <button type="button" id="upload-another" hidden>Upload another selection</button>
       </section>
-      <section id="ledger-export" class="workflow-panel" aria-labelledby="export-title" hidden><header class="workflow-heading"><div><h2 id="export-title">Check &amp; export grades</h2><p>Recorded instructor marks are used. Review what each file includes before downloading.</p></div><button type="button" id="refresh-export">Refresh checks</button></header><div class="field"><label for="native-export-profile">CSV format</label><select id="native-export-profile"><option value="blackboard">Blackboard CSV</option><option value="generic">Generic CSV</option></select></div><p id="native-export-note"></p><div class="export-actions"><button type="button" id="native-export-csv" class="primary" disabled>Download CSV</button><button type="button" id="native-export-xlsx" disabled>Excel report</button></div><p role="status" id="native-export-status"></p><p><a id="recorded-agreement" href="evaluation.html">Inspect recorded grading agreement</a> · <a id="resolve-identities" href="identities.html">Resolve student identities</a></p><div id="native-export-checks"></div></section>
+      <section id="ledger-export" class="workflow-panel" aria-labelledby="export-title" hidden>
+        <header class="workflow-heading"><div><h2 id="export-title">Check &amp; export grades</h2><p>Recorded instructor marks are used. Review what each file includes before downloading.</p></div><button type="button" id="refresh-export">Refresh checks</button></header>
+        <div class="field"><label for="native-export-profile">CSV format</label><select id="native-export-profile"><option value="blackboard">Blackboard CSV</option><option value="generic">Generic CSV</option></select></div>
+        <p id="native-export-note"></p>
+        <div class="export-actions"><button type="button" id="native-export-csv" class="primary" disabled>Download CSV</button><button type="button" id="native-export-xlsx" disabled>Excel report</button></div>
+        <p role="status" id="native-export-status"></p>
+        <details id="native-release-panel">
+          <summary>Blackboard grade releases</summary>
+          <p>Save a fixed copy of the reviewed grades. Later edits stay in the working gradebook.</p>
+          <label><input type="checkbox" id="native-release-include-pdfs" checked> Include a marked PDF for each paper</label>
+          <div class="export-actions"><button type="button" id="native-release-create" disabled>Create grade release</button></div>
+          <p role="status" id="native-release-status"></p>
+          <div id="native-release-downloads" hidden>
+            <div class="field"><label for="native-release-list">Saved release</label><select id="native-release-list"></select></div>
+            <div class="export-actions"><button type="button" id="native-release-download" disabled>Download released CSV</button></div>
+            <div id="native-release-pdfs" hidden>
+              <div class="field"><label for="native-release-paper">Student paper</label><select id="native-release-paper"></select></div>
+              <div class="export-actions"><button type="button" id="native-release-pdf" disabled>Download marked PDF</button></div>
+            </div>
+          </div>
+        </details>
+        <p><a id="recorded-agreement" href="evaluation.html">Inspect recorded grading agreement</a> · <a id="resolve-identities" href="identities.html">Resolve student identities</a></p>
+        <div id="native-export-checks"></div>
+      </section>
       <section id="ledger-activity" class="workflow-panel" aria-labelledby="activity-title" hidden><header class="workflow-heading"><div><h2 id="activity-title">Background activity</h2><p>Uploads, extraction and grading continue when you leave a page.</p></div><button type="button" data-reconnect>Refresh activity</button></header><div id="background-activity" aria-live="polite"></div></section>
       <section id="ledger-insights" class="workflow-panel" aria-labelledby="insights-title" hidden><header class="workflow-heading"><div><h2 id="insights-title" data-i18n>Class feedback</h2><p data-i18n>See where papers earned or lost marks on each question.</p></div><button type="button" id="refresh-insights" data-i18n>Refresh class feedback</button></header><p id="insights-state" role="status"></p><div id="learning-insights"></div></section>
-      <section class="paper-section" aria-labelledby="papers-title"><details id="paper-picker" open><summary id="papers-title">Student papers</summary><div class="paper-toolbar"><label class="visually-hidden" for="paper-search">Find a paper</label><input id="paper-search" type="search" placeholder="Find a student or paper"></div><div id="paper-list"><p>Choose an assessment to see its papers.</p></div></details><p id="selected-paper-copy" hidden></p></section>
+      <section class="paper-section" aria-labelledby="papers-title"><a id="open-manual-marking" class="native-button" href="grading.html?view=manual" hidden>Mark by question</a><details id="paper-picker" open><summary id="papers-title">Student papers</summary><div class="paper-toolbar"><label class="visually-hidden" for="paper-search">Find a paper</label><input id="paper-search" type="search" placeholder="Find a student or paper"></div><div id="paper-list"><p>Choose an assessment to see its papers.</p></div></details><p id="selected-paper-copy" hidden></p></section>
       <section id="grading-controls" aria-label="AI grading" hidden>
         <div id="grading-run"></div>
         <form id="grading-input-form">

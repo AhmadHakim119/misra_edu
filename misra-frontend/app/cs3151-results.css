@@ -1,0 +1,69 @@
+.study-bar {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  min-height: 64px;
+  padding: 6px 24px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+}
+
+.study-nav {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 18px;
+  font-size: 14px;
+}
+
+.study-nav a { color: var(--accent); }
+.study-nav [aria-current] { font-weight: 700; }
+.study-results { max-width: 1100px; }
+.study-results .page-heading { margin-block-end: 24px; }
+.study-results .section-heading { margin-block-end: 4px; }
+
+.study-outcome {
+  background: var(--secondary);
+  margin-block: 0 32px;
+}
+
+.study-outcome h2 { margin: 0 0 6px; font-size: 20px; }
+.study-outcome p { margin: 0; }
+
+.study-comparison {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 32px;
+}
+
+.study-table thead th:first-child,
+.study-table tbody th { padding-inline-start: 0; }
+.study-table tbody th { color: var(--ink); font-size: inherit; font-weight: 600; }
+.study-table :is(td, thead th:not(:first-child)) { text-align: end; white-space: nowrap; }
+.study-table :is(td, th):last-child { padding-inline-end: 0; }
+.study-table td { font-weight: 700; }
+
+.study-flags { margin: 0; }
+.study-flags div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 12px;
+  padding-block: 10px;
+  border-bottom: 1px solid var(--line);
+}
+.study-flags dd { margin: 0; font-weight: 700; font-variant-numeric: tabular-nums; }
+.study-note { color: var(--muted); margin-block: 14px 0; }
+.study-method { margin-block-start: 32px; }
+.study-method ul { max-width: 76ch; margin-block: 12px 0; padding-inline-start: 22px; }
+.study-method li + li { margin-block-start: 8px; }
+
+@media (max-width: 760px) {
+  .study-results { padding: 24px; }
+  .study-comparison { grid-template-columns: minmax(0, 1fr); gap: 28px; }
+}
+
+@media (max-width: 420px) {
+  .study-bar { padding-inline: 16px; gap: 16px; }
+  .study-results { padding-inline: 16px; }
+  .study-outcome, .study-method { padding: 16px; }
+}

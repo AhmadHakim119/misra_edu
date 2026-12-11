@@ -42,6 +42,24 @@ class ExamSetupTests(unittest.TestCase):
         service._merge_question_wording(existing,{'question_text':'(b) Calculate the torque for angular acceleration 1.20 rad/s².'},'0:10',[])
         self.assertIn('(b) Calculate',existing['question_text'])
 
+    def test_mixed_script_duplicate_stem_is_not_doubled(self):
+        # Exact strings reproduced from the MECH 101 setup job: the blank exam
+        # read English, garbled Arabic, and the answer key repeated the English.
+        english = 'A 2 kg body starts at rest. A force of 4 N acts over 3 m. Find the final speed and show your method.'
+        garbled = '.كانتك مسج 2 كغ أديب نم السكوس. نوّر هيف ةوق ٤ نتوين لم ٣ م. احصا السر مل عرستا النهانة و يبّي و لخو اتانا.'
+        existing = {'question_number': '4', 'question_text': english + '\n' + garbled}
+        service._merge_question_wording(existing, {'question_text': english}, '1:0', [])
+        self.assertEqual(existing['question_text'], english + '\n' + garbled)
+        self.assertEqual(existing['question_text'].count('A 2 kg body starts at rest'), 1)
+
+    def test_answer_key_stem_is_not_concatenated_onto_blank_stem(self):
+        stem = 'A 2 kg body starts at rest. Find the final speed.'
+        existing = {'question_number': '4', 'question_text': stem}
+        service._merge_question_wording(
+            existing, {'question_text': 'A body of mass 2 kg starts from rest; find its final speed.'},
+            '1:0', [], incoming_role='answer_key')
+        self.assertEqual(existing['question_text'], stem)
+
     def test_lettered_parts_keep_one_parent_and_correct_total(self):
         rows = [dict(question_number='3(a)', question_text='Draw at least four layers.',
             max_score=1.5, answer_key='Browser, authentication, business, integration, data.',
@@ -134,6 +152,7 @@ class ExamSetupTests(unittest.TestCase):
         self.assertIn('(A) 0.5',questions[0]['marking_guide'])
         self.assertIn('(B) 0.75',questions[0]['marking_guide'])
         self.assertIn('(B) Separate',questions[0]['answer_key'])
+        self.assertEqual(questions[0]['question_text'].count('Draw layers'),1)
         self.assertEqual(questions[0]['source_pages'],['0:0','1:0'])
 
     def request(self):

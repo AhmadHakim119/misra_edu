@@ -14,6 +14,8 @@ from services.audit_service import safe_error_message
 
 
 ACTIVE_JOB_STATUSES = ("queued", "processing", "retrying")
+JOB_HEARTBEAT_SECONDS = 15
+JOB_LEASE_SECONDS = 90
 QUEUE_BY_JOB_TYPE = {
     "material_ingestion": "ocr",
     "exam_setup": "ocr",
@@ -82,6 +84,7 @@ def job_to_dict(job: ProcessingJob) -> dict:
         "page_index": (job.payload or {}).get('page_index') if (job.payload or {}).get('operation') == 'locate_answers' else None,
         "status": activity_status(job),
         "incomplete_comparison_count": (job.payload or {}).get('incomplete_comparison_count', 0),
+        "manual_marking_count": len(payload.get('manual_marking_answer_ids') or []),
         "submission_id": job.submission_id,
         "batch_id": job.batch_id,
         "requested_by": job.requested_by,
@@ -147,21 +150,19 @@ def activity_control_key(job_id):
 
 
 def control_processing_job(job, db, action):
+    lock_grading_paper(db, job.job_type, job.submission_id, job.institution_id)
     job=lock_job(db,job.id)
     if not job:raise ValueError('Activity not found')
     if action=='resume':
         status = activity_status(job)
         if status == 'pausing':
-            # The worker checks Redis and the durable payload at each safe
-            # checkpoint. Clearing both before that checkpoint cancels the
-            # requested pause without dispatching another job.
-            redis_connection().delete(activity_control_key(job.id))
+            # The durable request is authoritative, including during Redis downtime.
             job.payload={k:v for k,v in (job.payload or {}).items() if k!='activity_control'}
+            job.payload = {**job.payload, '_pause_cancelled_dispatch': job.rq_job_id}
             job.progress_message='Pause cancelled; processing continues'
             db.flush()
             return job
         if status!='paused':raise ValueError('This activity is not paused and no pending pause can be cancelled.')
-        redis_connection().delete(activity_control_key(job.id))
         job.payload={k:v for k,v in (job.payload or {}).items() if k!='activity_control'}
         db.flush()
         return retry_processing_job(job,db)
@@ -170,9 +171,6 @@ def control_processing_job(job, db, action):
     if status=='cancelled' or status=='completed':raise ValueError('This activity has already finished.')
     if action=='pause' and status in {'paused','pausing'}:return job
     if job.status not in ACTIVE_JOB_STATUSES and status!='paused':raise ValueError('Only running or paused activities can be controlled.')
-    if job.status=='processing':
-        # Separate signal survives a provider task replacing its JSON progress payload.
-        redis_connection().set(activity_control_key(job.id),action)
     job.payload={**(job.payload or {}),'activity_control':action}
     if job.status=='processing':job.progress_message='Pausing at the next safe checkpoint' if action=='pause' else 'Cancelling at the next safe checkpoint'
     else:finish_stopped_job(job,db)
@@ -243,13 +241,7 @@ def create_processing_job(
     if existing:
         return existing, False
 
-    from services.inference_profiles import active_profile
-    job_payload = dict(payload or {})
-    job_payload.pop('_inference_profile', None)
-    profile = active_profile()
-    if profile:
-        job_payload['_inference_profile'] = profile
-    job = ProcessingJob(
+    job = new_processing_job(
         institution_id=institution_id,
         requested_by=requested_by,
         job_type=job_type,
@@ -259,13 +251,20 @@ def create_processing_job(
         progress_total=max(0, progress_total),
         progress_message="Waiting for a worker",
         max_attempts=_max_attempts(),
-        payload=job_payload,
+        payload=payload,
     )
     db.add(job)
     db.commit()
     db.refresh(job)
     dispatch_processing_job(job, db)
     return job, True
+
+
+def new_processing_job(*, payload=None, **fields):
+    """Build jobs whose callers need to commit related records atomically."""
+    from services.inference_profiles import capture_job_profile
+
+    return ProcessingJob(**fields, payload={**(payload or {}), '_inference_profile': capture_job_profile()})
 
 
 def dispatch_processing_job(job: ProcessingJob, db: Session) -> ProcessingJob:

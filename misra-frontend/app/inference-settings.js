@@ -7,7 +7,8 @@
   const optionIds = new Set(options.map(option => option.value));
   const check = $('check-local-model');
   const roles = [['ocr', 'Page reading'], ['setup', 'Guide drafting'], ['grading', 'Grading proposal'], ['verification', 'Verification check']];
-  const providerNames = new Map([['gemini', 'Google Gemini'], ['openrouter_free', 'OpenRouter'], ['local', 'Local']]);
+  const providerNames = new Map([['gemini', 'Google Gemini'], ['openrouter', 'Gemini via OpenRouter'],
+    ['openrouter_free', 'OpenRouter'], ['local', 'Local']]);
   let dirty = false, busy = false, checking = false, loaded = false, profiles = [], activeProfile;
   const translate = value => window.MisraLocale?.text(value) || value;
   const escaped = value => MisraUI.escapeHTML(value);
