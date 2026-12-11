@@ -153,7 +153,7 @@ async def upload_setup(exam_id: str, exam_file: UploadFile | None = File(None),
         raise HTTPException(422, 'Choose an exam or an answer key containing the question text.')
     stored = []
     try:
-        stored = await store_validated_batch([file for _, file in uploads], SETUP_DIR)
+        stored = await store_validated_batch([file for _, file in uploads], SETUP_DIR, allow_docx=True)
         job = new_processing_job(institution_id=user.institution_id, requested_by=user.id,
             job_type='exam_setup', status='queued', max_attempts=3,
             progress_total=sum(s.page_count for s in stored), progress_message='Waiting for a setup worker',

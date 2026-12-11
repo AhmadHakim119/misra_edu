@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, call, patch
+from zipfile import ZipFile
 
 from fastapi import HTTPException
 from fastapi.encoders import jsonable_encoder
@@ -47,6 +48,27 @@ def _pdf_bytes(page_count: int = 1) -> bytes:
     return output.getvalue()
 
 
+def _docx_bytes(text='Synthetic Word upload', *, linked=False) -> bytes:
+    output = io.BytesIO()
+    relationship = ('<Relationship Id="rId2" Type="urn:test:image" Target="https://example.test/image" '
+                    'TargetMode="External"/>' if linked else '')
+    with ZipFile(output, 'w') as archive:
+        archive.writestr('[Content_Types].xml',
+            '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+            '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+            '<Override PartName="/word/document.xml" '
+            'ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+            '</Types>')
+        archive.writestr('_rels/.rels',
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/'
+            f'relationships/officeDocument" Target="word/document.xml"/>{relationship}</Relationships>')
+        archive.writestr('word/document.xml',
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+            f'<w:body><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:body></w:document>')
+    return output.getvalue()
+
+
 def _upload(filename: str, content: bytes, content_type: str) -> UploadFile:
     return UploadFile(
         file=io.BytesIO(content),
@@ -56,6 +78,33 @@ def _upload(filename: str, content: bytes, content_type: str) -> UploadFile:
 
 
 class UploadSecurityServiceTests(unittest.TestCase):
+    def test_word_upload_preserves_original_and_validates_rendered_pdf(self):
+        original = _docx_bytes()
+
+        def render(_source, destination):
+            destination.write_bytes(_pdf_bytes(2))
+
+        with patch('services.word_document_service.convert_word_document', side_effect=render):
+            stored = asyncio.run(store_validated_upload(
+                _upload('Exam.DOCX', original, 'application/octet-stream'), self.upload_dir,
+                limits=self.limits, allow_docx=True,
+            ))
+        self.assertEqual((stored.extension, stored.page_count), ('.pdf', 2))
+        self.assertEqual(stored.source_path.read_bytes(), original)
+        remove_stored_uploads([stored])
+        self.assertEqual(list(self.upload_dir.iterdir()), [])
+
+    def test_word_upload_blocks_external_document_content_before_conversion(self):
+        with patch('services.word_document_service.subprocess.run') as convert:
+            with self.assertRaises(UploadValidationError) as error:
+                asyncio.run(store_validated_upload(
+                    _upload('linked.docx', _docx_bytes(linked=True), 'application/octet-stream'), self.upload_dir,
+                    limits=self.limits, allow_docx=True,
+                ))
+        self.assertEqual(error.exception.status_code, 422)
+        convert.assert_not_called()
+        self.assertEqual(list(self.upload_dir.iterdir()), [])
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.upload_dir = Path(self.temp.name)

@@ -44,6 +44,13 @@ duplicate question stems when merging an answer key with a blank exam.
   capture the guide, decisions and CSV, with optional per-paper PDFs containing
   reviewed marks followed by original pages. Downloads use stored, checksummed
   bytes. Repeated creation with the same ID returns the same release.
+- **Word uploads.** Exam and answer-key import, course and assessment materials,
+  and individual student papers accept `.docx`. MISRA keeps the private Word
+  source and renders a PDF locally for the existing page and review workflows.
+  Combined scans and blank scan templates still require PDF. The server needs
+  LibreOffice on PATH or the `DOCX_CONVERTER` executable setting. The upload
+  checks reject malformed archives, macros, embedded objects and external
+  content. [LibreOffice command-line reference](https://help.libreoffice.org/latest/en-US/text/shared/guide/start_parameters.html)
 
 ## Models and evaluation protocol
 
@@ -176,18 +183,20 @@ Codex 51/60 and 57/60, MISRA v1 18/60 in each run, reference V2 geometry
   release reflected the edit. An old PDF downloaded even when its working
   original was temporarily unavailable. Chromium exercised release creation
   and downloads against the isolated API.
-- The last completed full backend suite passed 998 tests. The marked-PDF
-  and workflow browser runs passed 20 focused desktop/mobile checks. An
-  earlier full browser run was 446 pass, 103 fail, one skip. Later repairs
-  passed the 32 course-library and 38 teaching cases across desktop/mobile,
-  with editor and targeted regressions checked separately. Use the newest
-  completed full-suite receipt when claiming a final browser count.
-- The grade-release migration is additive and repeatable. The authoritative
-  MariaDB service failed to start due to an Aria recovery error. A private
-  cold copy started and passed the upgrade twice with identical fingerprints
-  for 236 answers, 96 grading runs and 35 review labels. The live upgrade
-  and live-app PDF verification remain pending. Keep production recovery
-  separate from the isolated feature verification.
+- The final full suites passed 1,000 backend tests and 557 browser tests
+  with one browser skip and zero failures. The prior full browser run had
+  446 passes, 103 failures and one skip. The repairs updated stale workflow
+  fixtures, preserved draft edits and review evidence labels, and fixed
+  timing-sensitive selectors. Browser checks ran on desktop and mobile.
+- The live MariaDB upgrade created both release tables after backed-up
+  recovery. The saved content fingerprints for 236 answers, 96 grading runs
+  and 35 review labels matched before and after. The local app registered the
+  PDF endpoint and returned HTTP 401 for an unauthenticated request. Release
+  creation and PDF immutability were verified with synthetic papers through
+  the isolated app. The live database had no existing releases to download.
+- Real LibreOffice rendering succeeded for six synthetic Word files through
+  the three backend upload flows, including a student batch and an exam/key
+  pair. Browser fixtures verified the same routes on desktop and mobile.
 - Remaining report work includes independent CS3151 labels, real mixed-script
   exam handwriting, timing distributions without runner contention, and
   checking review flags on a sample with independently verified marks.

@@ -49,9 +49,9 @@ test('expanded survey saves twelve real choices and requires completion before a
   await page.locator('#app-language').click();await expect(page.locator('html')).toHaveAttribute('dir','rtl');await navFits(page);
   await page.evaluate(()=>window.scrollTo(0,0));await page.screenshot({path:`.impeccable/review/survey-twelve-rtl-${info.project.name}.png`,fullPage:true,animations:'disabled'});
   await page.locator('#app-language').click();await page.getByRole('button',{name:'Save & approve profile'}).click();await answerWorkspaceDialog(page,'confirm');
+  await expect(page.locator('#survey-saved')).toContainText('Survey done');
   expect(state.writes[0].scenario_answers).toHaveLength(12);
   expect(state.writes[0].explicit_preferences.teaching_context.question_types).toEqual(['calculation','multiple_choice']);
-  await expect(page.locator('#survey-saved')).toContainText('Survey done');
   await page.reload();await expect(page.locator('[data-scenario]:checked')).toHaveCount(12);await expect(page.locator('[data-scenario]').first()).toBeDisabled();
   await expect(page.getByRole('checkbox',{name:'Calculations',exact:true})).toBeChecked();
   await expect(page.getByRole('checkbox',{name:'Multiple choice',exact:true})).toBeChecked();

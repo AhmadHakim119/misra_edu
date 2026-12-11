@@ -336,7 +336,7 @@ async def upload_exam(
     from services.exam_setup_service import require_ready
     require_ready(db, exam_id)
     try:
-        stored = await store_validated_upload(file, UPLOAD_DIR)
+        stored = await store_validated_upload(file, UPLOAD_DIR, allow_docx=True)
     except UploadValidationError as error:
         raise HTTPException(status_code=error.status_code, detail=error.detail) from error
 
@@ -420,7 +420,8 @@ async def upload_batch(
     require_ready(db, exam_id)
     try:
         stored_uploads = await store_validated_batch(files, UPLOAD_DIR,
-            limits=upload_limits(split_batch=pages_per_student is not None or page_ranges is not None))
+            limits=upload_limits(split_batch=pages_per_student is not None or page_ranges is not None),
+            allow_docx=pages_per_student is None and page_ranges is None)
     except UploadValidationError as error:
         detail = error.detail
         if pages_per_student is None and detail.startswith('PDF contains ') and error.status_code == 413:

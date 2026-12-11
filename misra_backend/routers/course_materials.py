@@ -113,7 +113,7 @@ async def store_pdf(db, user, course, file, title, material=None, *, attachment_
     stored = []
     try:
         limits = replace(upload_limits(), max_pdf_pages=max(1, min(1000, int(os.getenv("MAX_MATERIAL_PDF_PAGES", "1000")))))
-        item = await store_validated_upload(file, service.MATERIAL_DIR, limits=limits, allow_pptx=True)
+        item = await store_validated_upload(file, service.MATERIAL_DIR, limits=limits, allow_pptx=True, allow_docx=True)
         stored.append(item)
         from services.presentation_material_service import PPTX_TYPE
         if item.media_type not in {"application/pdf",PPTX_TYPE}:
