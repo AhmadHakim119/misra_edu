@@ -55,6 +55,24 @@ class LoginBudgetTests(unittest.TestCase):
 
 
 class ResponseHeaderTests(unittest.TestCase):
+    def test_public_bundles_revalidate_but_workspace_html_is_not_cached(self):
+        from fastapi.testclient import TestClient
+        from main import app
+
+        with TestClient(app) as client:
+            for path in ('/app/workspace-shell.js', '/app/ledger.css'):
+                with self.subTest(path=path):
+                    first = client.get(path)
+                    self.assertEqual(first.status_code, 200)
+                    self.assertEqual(first.headers['cache-control'], 'public, no-cache')
+                    repeated = client.get(path, headers={'If-None-Match': first.headers['etag']})
+                    self.assertEqual(repeated.status_code, 304)
+                    self.assertEqual(repeated.headers['cache-control'], 'public, no-cache')
+                    self.assertEqual(repeated.content, b'')
+            for path in ('/app/reset-password.html', '/app/workspace-template.html', '/app/missing.js'):
+                with self.subTest(path=path):
+                    self.assertEqual(client.get(path).headers['cache-control'], 'no-store, max-age=0')
+
     def test_only_successful_source_pdfs_allow_same_origin_framing(self):
         from fastapi import FastAPI, Response
         from fastapi.testclient import TestClient

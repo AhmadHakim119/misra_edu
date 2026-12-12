@@ -61,7 +61,17 @@ async def prevent_sensitive_page_caching(request, call_next):
         "frame-ancestors 'self'; object-src 'none'; base-uri 'self'" if source_pdf else
         "frame-ancestors 'none'; object-src 'none'; base-uri 'self'"
     )
-    if path.startswith(("/api/", "/app/", "/legacy/", "/js/")):
+    is_public_bundle = (
+        path.startswith(("/app/", "/js/", "/css/"))
+        and path.endswith((".js", ".css"))
+        and response.status_code in {200, 304}
+        and "etag" in response.headers
+    )
+    if is_public_bundle:
+        # These files are public and unversioned. A browser may reuse their
+        # bytes only after checking that the server's copy still matches.
+        response.headers["Cache-Control"] = "public, no-cache"
+    elif path.startswith(("/api/", "/app/", "/legacy/", "/js/")):
         response.headers["Cache-Control"] = "no-store, max-age=0"
         response.headers["Pragma"] = "no-cache"
     return response
